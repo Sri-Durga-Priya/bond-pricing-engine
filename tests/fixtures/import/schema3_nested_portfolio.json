@@ -1,0 +1,41 @@
+{
+  "valuationDate": "2026-12-04",
+  "instruments": [
+    {
+      "security": {
+        "isin": " INE583D07695 "
+      },
+      "terms": {
+        "issueDate": "2024-01-15",
+        "maturityDate": "2029-01-15",
+        "faceValue": 1000,
+        "couponType": "FIXED",
+        "couponRate": 0.0825,
+        "frequency": 2,
+        "dayCount": "ACT/365",
+        "calendarId": "IN_MUMBAI",
+        "currency": "INR"
+      },
+      "quote": {
+        "quoteType": "YIELD",
+        "rate": 0.108834
+      }
+    },
+    {
+      "security": {
+        "isin": "INE115A07OF5"
+      },
+      "terms": {
+        "listingDate": "2024-02-01",
+        "maturityDate": "2029-02-01",
+        "faceValue": 1000,
+        "couponType": "FIXED",
+        "couponRate": 0.085
+      },
+      "quote": {
+        "quoteType": "YIELD",
+        "rate": 0.085
+      }
+    }
+  ]
+}

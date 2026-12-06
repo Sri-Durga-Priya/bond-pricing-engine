@@ -79,9 +79,19 @@ public class WebServerE2eTest {
           res.body().contains("https://cdn.") || res.body().contains("http://cdn."),
           "Static page must not rely on external CDN: " + page);
     }
-    assertTrue(get("/index.html").body().contains("per Rs.100 face"));
-    assertTrue(get("/bulk.html").body().contains("per Rs.100 face"));
+    String indexBody = get("/index.html").body();
+    assertTrue(indexBody.contains("per Rs.100 face"));
+    assertTrue(indexBody.contains("Single Pricer"));
+    assertTrue(indexBody.contains("price-form"));
+    String bulkBody = get("/bulk.html").body();
+    assertTrue(bulkBody.contains("per Rs.100 face"));
+    assertTrue(bulkBody.contains("Bulk Batch"));
+    assertTrue(bulkBody.contains("import-dropzone"));
+    assertTrue(bulkBody.contains("import-mapping-tbody"));
     assertTrue(get("/curves.html").body().contains("per Rs.100 face"));
+    assertTrue(get("/curves.html").body().contains("Single Pricer"));
+    assertTrue(get("/orderbook.html").body().contains("Bulk Batch"));
+    assertTrue(get("/proof.html").body().contains("Single Pricer"));
     assertTrue(get("/js/pricer.js").body().contains("fmtPct("));
     assertTrue(get("/js/bulk.js").body().contains("fmtPct("));
     assertTrue(get("/js/curves.js").body().contains("fmtPct("));
@@ -301,5 +311,327 @@ public class WebServerE2eTest {
     assertEquals("TRADE_DATE_PLUS_LAG", joinJson.get("manifest").get("datePolicy").asText());
     assertEquals("0.07750000", joinJson.get("rows").get(0).get("ytm").asText());
     assertEquals("NO_BOND_MASTER", joinJson.get("rows").get(1).get("errorCode").asText());
+  }
+
+  @Test
+  void globalErrorEnvelopeReturnsJsonAcrossNonJson404And413Responses() throws Exception {
+    // 1. Raw non-JSON CSV upload to /api/batch returns 400 + application/json + {status, errors}.
+    HttpRequest rawCsvReq =
+        HttpRequest.newBuilder()
+            .uri(URI.create(baseUrl + "/api/batch"))
+            .header("Content-Type", "text/csv")
+            .POST(HttpRequest.BodyPublishers.ofString("foo,bar\n1,2\n"))
+            .build();
+    HttpResponse<String> rawCsvRes = client.send(rawCsvReq, HttpResponse.BodyHandlers.ofString());
+    assertEquals(400, rawCsvRes.statusCode());
+    assertTrue(
+        rawCsvRes.headers().firstValue("Content-Type").orElse("").contains("application/json"));
+    JsonNode rawCsvErr = MAPPER.readTree(rawCsvRes.body());
+    assertEquals("ERR", rawCsvErr.get("status").asText());
+    assertTrue(rawCsvErr.get("errors").isArray() && rawCsvErr.get("errors").size() == 1);
+    assertEquals("MALFORMED_JSON", rawCsvErr.get("errors").get(0).get("code").asText());
+
+    // 2. Unknown endpoint with application/json Content-Type still returns JSON 404 envelope.
+    HttpRequest notFoundReq =
+        HttpRequest.newBuilder()
+            .uri(URI.create(baseUrl + "/api/does-not-exist"))
+            .header("Content-Type", "application/json")
+            .GET()
+            .build();
+    HttpResponse<String> notFoundRes =
+        client.send(notFoundReq, HttpResponse.BodyHandlers.ofString());
+    assertEquals(404, notFoundRes.statusCode());
+    assertTrue(
+        notFoundRes.headers().firstValue("Content-Type").orElse("").contains("application/json"));
+    JsonNode notFoundJson = MAPPER.readTree(notFoundRes.body());
+    assertEquals("ERR", notFoundJson.get("status").asText());
+    assertEquals("HTTP_404", notFoundJson.get("errors").get(0).get("code").asText());
+
+    // 3. Multi-megabyte (> 1MB) payload succeeds under default 50 MiB limit, while exceeding a
+    // configured cap returns HTTP 413 JSON envelope instead of plain text.
+    StringBuilder multiMbCsv =
+        new StringBuilder(
+            "isin,issue_date,maturity_date,face_value,coupon_type,coupon_rate,frequency,day_count,"
+                + "roll_convention,calendar_id,stub_type,currency,quote_type,quote_value\n");
+    while (multiMbCsv.length() < 1_150_000) {
+      multiMbCsv.append(
+          "INE583D07695,2024-01-15,2029-01-15,1000,FIXED,0.0825,2,ACT/365,"
+              + "MODIFIED_FOLLOWING,IN_MUMBAI,NONE,INR,YIELD,0.108834\n");
+    }
+    HttpResponse<String> multiMbRes =
+        postJson(
+            "/api/import/preview",
+            Map.of(
+                "content",
+                multiMbCsv.toString(),
+                "valuationDate",
+                "2026-12-04",
+                "settlementLag",
+                1));
+    assertEquals(200, multiMbRes.statusCode());
+    assertTrue(MAPPER.readTree(multiMbRes.body()).get("eligibleCount").asInt() > 9_000);
+
+    try (BondWebServer cappedServer =
+        new BondWebServer(Path.of("web"), Path.of("data"), 1_000_000L)) {
+      int cappedPort = cappedServer.start(0);
+      String largeBody = "{\"csv\":\"" + "a".repeat(1_050_000) + "\"}";
+      HttpRequest largeReq =
+          HttpRequest.newBuilder()
+              .uri(URI.create("http://127.0.0.1:" + cappedPort + "/api/batch"))
+              .header("Content-Type", "application/json")
+              .POST(HttpRequest.BodyPublishers.ofString(largeBody))
+              .build();
+      HttpResponse<String> largeRes = client.send(largeReq, HttpResponse.BodyHandlers.ofString());
+      assertEquals(413, largeRes.statusCode());
+      assertTrue(
+          largeRes.headers().firstValue("Content-Type").orElse("").contains("application/json"));
+      JsonNode largeJson = MAPPER.readTree(largeRes.body());
+      assertEquals("ERR", largeJson.get("status").asText());
+      assertEquals("PAYLOAD_TOO_LARGE", largeJson.get("errors").get(0).get("code").asText());
+    }
+
+    // 4. Blank csv field returns 400 with standard {status, errors} envelope.
+    HttpResponse<String> blankRes = postJson("/api/batch", Map.of("csv", "   "));
+    assertEquals(400, blankRes.statusCode());
+    JsonNode blankJson = MAPPER.readTree(blankRes.body());
+    assertEquals("ERR", blankJson.get("status").asText());
+    assertEquals("MISSING_FIELD", blankJson.get("errors").get(0).get("code").asText());
+    assertEquals("csv", blankJson.get("errors").get(0).get("field").asText());
+
+    // 5. Frontend helper handles non-JSON responses gracefully without throwing "Invalid JSON
+    // from".
+    HttpResponse<String> appJs = get("/js/app.js");
+    assertFalse(appJs.body().contains("Invalid JSON from "));
+    assertTrue(appJs.body().contains("Unexpected non-JSON response"));
+  }
+
+  @Test
+  void flexibleImportPreviewAndExecuteEndpointsEchoConfirmMappingsAndEligibility()
+      throws Exception {
+    String nestedJson =
+        """
+        {
+          "valuationDate": "2026-12-04",
+          "instruments": [
+            {
+              "security": {"isin": " INE583D07695 "},
+              "terms": {
+                "issueDate": "2024-01-15",
+                "maturityDate": "2029-01-15",
+                "faceValue": 1000,
+                "couponType": "FIXED",
+                "couponRate": 0.0825,
+                "frequency": 2,
+                "dayCount": "ACT/365",
+                "calendarId": "IN_MUMBAI"
+              },
+              "quote": {"quoteType": "YIELD", "rate": 0.108834}
+            },
+            {
+              "security": {"isin": "INE115A07OF5"},
+              "terms": {
+                "listingDate": "2024-02-01",
+                "maturityDate": "2029-01-15",
+                "faceValue": 1000,
+                "couponType": "FIXED",
+                "couponRate": 0.085
+              },
+              "quote": {"quoteType": "YIELD", "rate": 0.085}
+            }
+          ]
+        }
+        """;
+
+    // Without confirmMappings -> HTTP 400 AMBIGUOUS_MAPPING JSON envelope on 'quote.rate'.
+    HttpResponse<String> ambigRes =
+        postJson("/api/import/preview", Map.of("content", nestedJson, "settlementLag", 1));
+    assertEquals(400, ambigRes.statusCode());
+    JsonNode ambigJson = MAPPER.readTree(ambigRes.body());
+    assertEquals("ERR", ambigJson.get("status").asText());
+    assertEquals("AMBIGUOUS_MAPPING", ambigJson.get("errors").get(0).get("code").asText());
+
+    // With explicit confirmMappings -> preview separates 1 eligible from 1 ineligible.
+    HttpResponse<String> previewRes =
+        postJson(
+            "/api/import/preview",
+            Map.of(
+                "content",
+                nestedJson,
+                "settlementLag",
+                1,
+                "confirmMappings",
+                Map.of("instruments.quote.rate", "quote_value")));
+    assertEquals(200, previewRes.statusCode());
+    JsonNode previewJson = MAPPER.readTree(previewRes.body());
+    assertEquals("NESTED_JSON", previewJson.get("detectedFormat").asText());
+    assertEquals(1, previewJson.get("explicitSettlementLag").asInt());
+    assertEquals(
+        "quote_value", previewJson.get("confirmedMappings").get("instruments.quote.rate").asText());
+    assertEquals(1, previewJson.get("eligibleCount").asInt());
+    assertEquals(1, previewJson.get("ineligibleCount").asInt());
+    assertEquals("INE115A07OF5", previewJson.get("ineligible").get(0).get("isin").asText());
+    assertEquals("INE115A07OF5", previewJson.get("ineligible").get(0).get("isin").asText());
+    assertTrue(previewJson.get("manifest").isNull());
+
+    // Execute prices ONLY eligible bond and writes confirmedMappings to RunManifest.
+    HttpResponse<String> runRes =
+        postJson(
+            "/api/import",
+            Map.of(
+                "content",
+                nestedJson,
+                "settlementLag",
+                1,
+                "confirmMappings",
+                Map.of("instruments.quote.rate", "quote_value")));
+    assertEquals(200, runRes.statusCode());
+    JsonNode runJson = MAPPER.readTree(runRes.body());
+    assertEquals(1, runJson.get("pricedRows").size());
+    assertEquals("INE583D07695", runJson.get("pricedRows").get(0).get("isin").asText());
+    assertEquals(
+        "quote_value",
+        runJson.get("manifest").get("confirmedMappings").get("instruments.quote.rate").asText());
+  }
+
+  @Test
+  void importEndpointsReturnJsonErrorEnvelopesForWrongContentTypeEmptyAndMalformedPayloads()
+      throws Exception {
+    // 1) Wrong Content-Type (text/csv / text/html) to JSON endpoint -> structured 400/500 JSON
+    // envelope, never plain text.
+    HttpRequest wrongCtReq =
+        HttpRequest.newBuilder()
+            .uri(URI.create(baseUrl + "/api/import/preview"))
+            .header("Content-Type", "text/html")
+            .POST(HttpRequest.BodyPublishers.ofString("<html><body>not json</body></html>"))
+            .build();
+    HttpResponse<String> wrongCtRes = client.send(wrongCtReq, HttpResponse.BodyHandlers.ofString());
+    assertTrue(wrongCtRes.statusCode() >= 400);
+    assertTrue(wrongCtRes.headers().firstValue("Content-Type").orElse("").contains("json"));
+    JsonNode wrongCtJson = MAPPER.readTree(wrongCtRes.body());
+    assertEquals("ERR", wrongCtJson.get("status").asText());
+    assertFalse(wrongCtJson.get("errors").isEmpty());
+
+    // 2) Empty content -> HTTP 400 JSON error envelope
+    HttpResponse<String> emptyRes =
+        postJson("/api/import/preview", Map.of("content", "   ", "settlementLag", 1));
+    assertEquals(400, emptyRes.statusCode());
+    JsonNode emptyJson = MAPPER.readTree(emptyRes.body());
+    assertEquals("ERR", emptyJson.get("status").asText());
+    assertEquals("MISSING_FIELD", emptyJson.get("errors").get(0).get("code").asText());
+
+    // 3) Malformed JSON inside content field -> HTTP 400 UNSUPPORTED_FORMAT JSON error envelope
+    HttpResponse<String> badJsonRes =
+        postJson(
+            "/api/import", Map.of("content", "{ \"isin\": \"INE583D07695\", ", "settlementLag", 1));
+    assertEquals(400, badJsonRes.statusCode());
+    JsonNode badJsonNode = MAPPER.readTree(badJsonRes.body());
+    assertEquals("ERR", badJsonNode.get("status").asText());
+    assertEquals("UNSUPPORTED_FORMAT", badJsonNode.get("errors").get(0).get("code").asText());
+  }
+
+  @Test
+  void unifiedImportApiExposesMappingConfidenceEvidenceUnitAmbiguityAndSavedReuse()
+      throws Exception {
+    String csvWithOpaqueAndUnitAmbig =
+        """
+        col_isin,issue_date,maturity_date,face_value,coupon_type,coupon_rate,frequency,day_count,calendar_id,quote_type,market_yield,valuation_date
+        INE583D07695,2024-01-15,2029-01-15,1000,FIXED,0.0825,2,ACT/365,IN_MUMBAI,YIELD,10.8834,2026-12-04
+        """;
+
+    // Preview exposes Layer 3 ISIN evidence + unit ambiguity on market_yield without '%' marker.
+    HttpResponse<String> ambigRes =
+        postJson(
+            "/api/import/preview",
+            Map.of("content", csvWithOpaqueAndUnitAmbig, "settlementLag", 1));
+    assertEquals(400, ambigRes.statusCode());
+    JsonNode ambigJson = MAPPER.readTree(ambigRes.body());
+    assertFalse(ambigJson.get("priceable").asBoolean());
+    assertTrue(ambigJson.get("mappingDetails").isArray());
+    boolean sawIsinEvidence = false;
+    boolean sawUnitAmbig = false;
+    for (JsonNode d : ambigJson.get("mappingDetails")) {
+      if ("col_isin".equals(d.get("sourceField").asText())
+          && "CONTENT_INFERENCE".equals(d.get("layer").asText())
+          && d.get("evidence").asText().contains("pass ISIN checksum")) {
+        sawIsinEvidence = true;
+      }
+      if ("market_yield".equals(d.get("sourceField").asText())
+          && d.get("unitAmbiguous").asBoolean()) {
+        sawUnitAmbig = true;
+      }
+    }
+    assertTrue(sawIsinEvidence);
+    assertTrue(sawUnitAmbig);
+
+    // Confirm unit = PERCENT -> executes cleanly & saves for the same header fingerprint.
+    HttpResponse<String> okRes =
+        postJson(
+            "/api/import",
+            Map.of(
+                "content",
+                csvWithOpaqueAndUnitAmbig,
+                "settlementLag",
+                1,
+                "confirmMappings",
+                Map.of("market_yield", "quote_value"),
+                "confirmUnits",
+                Map.of("market_yield", "PERCENT")));
+    assertEquals(200, okRes.statusCode());
+    JsonNode okJson = MAPPER.readTree(okRes.body());
+    assertTrue(okJson.get("priceable").asBoolean());
+    assertEquals("0.10883400", okJson.get("pricedRows").get(0).get("ytm").asText());
+
+    // Subsequent upload with same normalized-header fingerprint reuses saved unit/mapping without
+    // overrides.
+    String secondBatch =
+        """
+        col_isin,issue_date,maturity_date,face_value,coupon_type,coupon_rate,frequency,day_count,calendar_id,quote_type,market_yield,valuation_date
+        INE115A07OF5,2024-02-01,2029-02-01,1000,FIXED,0.0850,2,ACT/365,IN_MUMBAI,YIELD,8.5,2026-12-04
+        """;
+    HttpResponse<String> reusedRes =
+        postJson("/api/import", Map.of("content", secondBatch, "settlementLag", 1));
+    assertEquals(200, reusedRes.statusCode());
+    JsonNode reusedJson = MAPPER.readTree(reusedRes.body());
+    assertTrue(reusedJson.get("usedSavedMappings").asBoolean());
+    assertEquals("0.08500000", reusedJson.get("pricedRows").get(0).get("ytm").asText());
+  }
+
+  @Test
+  void masterOnlyUploadReportsEveryRowIneligibleAndUiControlsUnitDropdownAndErrors()
+      throws Exception {
+    String masterOnlyCsv =
+        """
+        ISIN,Company Name,Face Value,Total Bonds,Listing Date,Maturity Date,Next Interest Payment Date
+        INE583D07695,TEST CORP A,1000,50000,03-Jul-2024,15-Jan-2029,15-Jan-2027
+        INE115A07OF5,TEST CORP B,1000,25000,27-Sep-2023,01-Feb-2029,01-Feb-2027
+        INE033L07IY0,TEST CORP C,1000,10000,25-Sep-2025,01-Mar-2030,01-Mar-2027
+        """;
+
+    HttpResponse<String> previewRes =
+        postJson(
+            "/api/import/preview",
+            Map.of("content", masterOnlyCsv, "valuationDate", "2026-12-04", "settlementLag", 1));
+    assertEquals(200, previewRes.statusCode());
+    JsonNode json = MAPPER.readTree(previewRes.body());
+    assertFalse(json.get("priceable").asBoolean());
+    assertEquals(3, json.get("dataRowsRead").asInt());
+    assertEquals(0, json.get("eligibleCount").asInt());
+    assertEquals(3, json.get("ineligibleCount").asInt());
+    assertEquals(3, json.get("ineligible").size());
+    assertFalse(json.get("fieldMappings").has("Next Interest Payment Date"));
+    assertEquals("INE583D07695", json.get("ineligible").get(0).get("isin").asText());
+    assertTrue(
+        json.get("mappingDetails")
+            .get(6)
+            .get("evidence")
+            .asText()
+            .contains("never mapped to issue_date"));
+
+    // Verify UI assets guard Unit dropdown to rate/yield/price targets and clear counts on errors.
+    String bulkJs = get("/js/bulk.js").body();
+    assertTrue(bulkJs.contains("RATE_YIELD_PRICE_TARGETS"));
+    assertTrue(bulkJs.contains("shouldShowUnitDropdown"));
+    assertTrue(bulkJs.contains("clearImportDisplayOnFatalError"));
+    assertTrue(bulkJs.contains("evidence-cell"));
   }
 }

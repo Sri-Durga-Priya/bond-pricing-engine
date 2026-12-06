@@ -1,18 +1,25 @@
 package com.yubi.bondengine.adapters.in.web;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.yubi.bondengine.adapters.in.CsvFileProfiler;
 import com.yubi.bondengine.adapters.in.CsvFileProfiler.FileKind;
 import com.yubi.bondengine.adapters.in.CsvFileProfiler.FileProfile;
+import com.yubi.bondengine.adapters.in.web.WebDtos.ApiErrorDetail;
+import com.yubi.bondengine.adapters.in.web.WebDtos.ApiErrorEnvelope;
 import com.yubi.bondengine.adapters.in.web.WebDtos.BatchRequest;
 import com.yubi.bondengine.adapters.in.web.WebDtos.BatchResponse;
 import com.yubi.bondengine.adapters.in.web.WebDtos.BatchRowDto;
 import com.yubi.bondengine.adapters.in.web.WebDtos.CashFlowDto;
 import com.yubi.bondengine.adapters.in.web.WebDtos.CurveSummaryDto;
 import com.yubi.bondengine.adapters.in.web.WebDtos.CurvesResponse;
+import com.yubi.bondengine.adapters.in.web.WebDtos.FieldMappingDetailDto;
 import com.yubi.bondengine.adapters.in.web.WebDtos.FileProfileDto;
+import com.yubi.bondengine.adapters.in.web.WebDtos.FlexibleImportRequest;
+import com.yubi.bondengine.adapters.in.web.WebDtos.FlexibleImportResponse;
+import com.yubi.bondengine.adapters.in.web.WebDtos.IneligibleBondDto;
 import com.yubi.bondengine.adapters.in.web.WebDtos.JoinBatchRequest;
 import com.yubi.bondengine.adapters.in.web.WebDtos.JoinBatchResponse;
 import com.yubi.bondengine.adapters.in.web.WebDtos.OrderBookAnalysisDto;
@@ -20,16 +27,22 @@ import com.yubi.bondengine.adapters.in.web.WebDtos.OrderBookRequest;
 import com.yubi.bondengine.adapters.in.web.WebDtos.ProofResponse;
 import com.yubi.bondengine.adapters.in.web.WebDtos.SinglePriceRequest;
 import com.yubi.bondengine.adapters.in.web.WebDtos.SinglePriceResponse;
+import com.yubi.bondengine.adapters.out.csv.AliasMappingResolver.FieldMappingDetail;
 import com.yubi.bondengine.adapters.out.csv.ColumnMapper;
+import com.yubi.bondengine.adapters.out.csv.ColumnMapper.QuoteUnit;
 import com.yubi.bondengine.adapters.out.csv.CsvCurveLoader;
 import com.yubi.bondengine.adapters.out.csv.CsvHolidayCalendarLoader;
 import com.yubi.bondengine.adapters.out.json.MarketQuotesReader;
 import com.yubi.bondengine.adapters.out.json.RunManifest;
+import com.yubi.bondengine.adapters.out.json.SavedMappingStore;
 import com.yubi.bondengine.adapters.out.memory.InMemoryHolidayCalendarRepository;
 import com.yubi.bondengine.adapters.out.memory.InMemorySpreadCurveRepository;
 import com.yubi.bondengine.adapters.out.memory.InMemoryYieldCurveRepository;
 import com.yubi.bondengine.application.BatchJobService;
 import com.yubi.bondengine.application.BatchJobService.BatchConfig;
+import com.yubi.bondengine.application.FlexibleImportService;
+import com.yubi.bondengine.application.FlexibleImportService.ImportConfig;
+import com.yubi.bondengine.application.FlexibleImportService.ImportOutcome;
 import com.yubi.bondengine.application.JoinedBatchService;
 import com.yubi.bondengine.application.JoinedBatchService.JoinConfig;
 import com.yubi.bondengine.application.JoinedBatchService.JoinReport;
@@ -42,16 +55,21 @@ import com.yubi.bondengine.domain.dates.HolidayCalendar;
 import com.yubi.bondengine.domain.demand.ElasticityModel;
 import com.yubi.bondengine.domain.demand.ElasticityResult;
 import com.yubi.bondengine.domain.demand.OrderBook;
+import com.yubi.bondengine.domain.model.CanonicalBond;
 import com.yubi.bondengine.domain.model.CashFlow;
 import com.yubi.bondengine.domain.model.ErrorCode;
 import com.yubi.bondengine.domain.model.PriceResult;
+import com.yubi.bondengine.domain.model.ValidationError;
 import com.yubi.bondengine.domain.pricing.Pricer;
 import com.yubi.bondengine.domain.schedule.ScheduleGenerator;
 import com.yubi.bondengine.domain.schedule.ScheduleResult;
 import com.yubi.bondengine.domain.validation.BondValidator;
+import com.yubi.bondengine.domain.validation.ImportValidator;
 import com.yubi.bondengine.domain.validation.RawBondInput;
 import io.javalin.Javalin;
+import io.javalin.http.BadRequestResponse;
 import io.javalin.http.Context;
+import io.javalin.http.HttpResponseException;
 import io.javalin.http.staticfiles.Location;
 import io.javalin.json.JavalinJackson;
 import java.io.IOException;
@@ -60,6 +78,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -81,14 +100,32 @@ public final class BondWebServer implements AutoCloseable {
   private final PricingService pricingService;
   private final BatchJobService batchJobService;
   private final JoinedBatchService joinedBatchService;
+  private final FlexibleImportService flexibleImportService;
   private final ColumnMapper columnMapper;
   private final CsvFileProfiler csvFileProfiler;
   private final ScheduleGenerator scheduleGenerator = new ScheduleGenerator();
   private final BondValidator bondValidator = new BondValidator();
+  public static final long DEFAULT_MAX_REQUEST_SIZE_BYTES = 50L * 1024 * 1024;
+
   private final Path dataDir;
+  private final long maxRequestSizeBytes;
 
   public BondWebServer(Path webDir, Path dataDir) throws IOException {
+    this(webDir, dataDir, DEFAULT_MAX_REQUEST_SIZE_BYTES, new SavedMappingStore());
+  }
+
+  public BondWebServer(Path webDir, Path dataDir, long maxRequestSizeBytes) throws IOException {
+    this(webDir, dataDir, maxRequestSizeBytes, new SavedMappingStore());
+  }
+
+  public BondWebServer(
+      Path webDir, Path dataDir, long maxRequestSizeBytes, SavedMappingStore mappingStore)
+      throws IOException {
+    if (maxRequestSizeBytes <= 0) {
+      throw new IllegalArgumentException("maxRequestSizeBytes must be > 0");
+    }
     this.dataDir = dataDir;
+    this.maxRequestSizeBytes = maxRequestSizeBytes;
     this.columnMapper = new ColumnMapper();
     this.csvFileProfiler = new CsvFileProfiler(columnMapper);
     this.defaultCalendar =
@@ -110,6 +147,12 @@ public final class BondWebServer implements AutoCloseable {
     this.pricingService = new PricingService(calRepo, yRepo, sRepo, bondValidator, pricer);
     this.batchJobService = new BatchJobService(pricingService);
     this.joinedBatchService = new JoinedBatchService(pricingService, defaultCalendar);
+    this.flexibleImportService =
+        new FlexibleImportService(
+            pricingService,
+            defaultCalendar,
+            columnMapper,
+            mappingStore != null ? mappingStore : new SavedMappingStore());
 
     ObjectMapper mapper =
         new ObjectMapper()
@@ -118,6 +161,7 @@ public final class BondWebServer implements AutoCloseable {
 
     this.app =
         Javalin.create(config -> {
+          config.http.maxRequestSize = maxRequestSizeBytes;
           config.jsonMapper(new JavalinJackson(mapper, false));
           if (webDir != null && Files.isDirectory(webDir)) {
             config.staticFiles.add(sf -> {
@@ -127,7 +171,130 @@ public final class BondWebServer implements AutoCloseable {
             });
           }
         });
+    registerErrorHandlers();
     registerRoutes();
+  }
+
+  private void registerErrorHandlers() {
+    app.exception(
+        JsonProcessingException.class,
+        (ex, ctx) ->
+            writeErrorEnvelope(
+                ctx,
+                400,
+                null,
+                "body",
+                "MALFORMED_JSON",
+                "Malformed JSON request body: " + ex.getOriginalMessage()));
+
+    app.exception(
+        BadRequestResponse.class,
+        (ex, ctx) -> {
+          String code =
+              ex.getCause() instanceof JsonProcessingException ? "MALFORMED_JSON" : "BAD_REQUEST";
+          writeErrorEnvelope(
+              ctx, 400, null, "body", code, safeMessage(ex, "Invalid request payload"));
+        });
+
+    app.exception(
+        DateTimeParseException.class,
+        (ex, ctx) ->
+            writeErrorEnvelope(
+                ctx,
+                400,
+                null,
+                "valuationDate",
+                ErrorCode.BAD_DATE.name(),
+                "Invalid date format: " + ex.getParsedString()));
+
+    app.exception(
+        IllegalArgumentException.class,
+        (ex, ctx) ->
+            writeErrorEnvelope(
+                ctx, 400, null, null, "BAD_REQUEST", safeMessage(ex, "Invalid request")));
+
+    app.exception(
+        HttpResponseException.class,
+        (ex, ctx) -> {
+          String msg =
+              ex.getStatus() == 413
+                  ? "Request body exceeds maximum allowed size ("
+                      + maxRequestSizeBytes
+                      + " bytes). Use the CLI for larger files."
+                  : safeMessage(ex, "HTTP " + ex.getStatus());
+          writeErrorEnvelope(
+              ctx, ex.getStatus(), null, null, codeForHttpStatus(ex.getStatus()), msg);
+        });
+
+    app.exception(
+        Exception.class,
+        (ex, ctx) ->
+            writeErrorEnvelope(
+                ctx,
+                500,
+                null,
+                null,
+                ErrorCode.INTERNAL_ERROR.name(),
+                safeMessage(ex, "Unexpected server error")));
+
+    app.error(
+        404,
+        ctx ->
+            ensureJsonErrorEnvelope(
+                ctx,
+                404,
+                "HTTP_404",
+                "Endpoint " + ctx.method() + " " + ctx.path() + " not found"));
+    app.error(
+        405,
+        ctx ->
+            ensureJsonErrorEnvelope(
+                ctx, 405, "HTTP_405", "Method " + ctx.method() + " not allowed for " + ctx.path()));
+    app.error(
+        413,
+        ctx ->
+            ensureJsonErrorEnvelope(
+                ctx,
+                413,
+                "PAYLOAD_TOO_LARGE",
+                "Request body exceeds maximum allowed size ("
+                    + maxRequestSizeBytes
+                    + " bytes). Use the CLI for larger files."));
+    app.error(
+        500,
+        ctx ->
+            ensureJsonErrorEnvelope(
+                ctx, 500, ErrorCode.INTERNAL_ERROR.name(), "Unexpected internal server error"));
+  }
+
+  private static void ensureJsonErrorEnvelope(
+      Context ctx, int status, String code, String message) {
+    String ct = ctx.res().getContentType();
+    if (ct != null && ct.contains("application/json")) {
+      return;
+    }
+    writeErrorEnvelope(ctx, status, null, null, code, message);
+  }
+
+  private static void writeErrorEnvelope(
+      Context ctx, int status, Integer row, String field, String code, String message) {
+    ctx.status(status)
+        .json(new ApiErrorEnvelope("ERR", List.of(new ApiErrorDetail(row, field, code, message))));
+  }
+
+  private static String codeForHttpStatus(int status) {
+    return switch (status) {
+      case 404 -> "HTTP_404";
+      case 405 -> "HTTP_405";
+      case 413 -> "PAYLOAD_TOO_LARGE";
+      case 400 -> "BAD_REQUEST";
+      default -> status >= 500 ? ErrorCode.INTERNAL_ERROR.name() : "HTTP_" + status;
+    };
+  }
+
+  private static String safeMessage(Throwable t, String fallback) {
+    String msg = t == null ? null : t.getMessage();
+    return (msg == null || msg.isBlank()) ? fallback : msg;
   }
 
   public int start(int port) {
@@ -159,6 +326,8 @@ public final class BondWebServer implements AutoCloseable {
     app.post("/api/price", this::handleSinglePrice);
     app.post("/api/batch", this::handleBatchUpload);
     app.post("/api/batch/join", this::handleJoinBatch);
+    app.post("/api/import/preview", ctx -> handleFlexibleImport(ctx, true));
+    app.post("/api/import", ctx -> handleFlexibleImport(ctx, false));
     app.get("/api/batch/sample", this::handleSampleBatch);
     app.get("/api/curves", this::handleGetCurves);
     app.get("/api/orderbooks", this::handleGetOrderBooks);
@@ -247,7 +416,8 @@ public final class BondWebServer implements AutoCloseable {
   private void handleBatchUpload(Context ctx) throws IOException {
     BatchRequest req = ctx.bodyAsClass(BatchRequest.class);
     if (req.csv() == null || req.csv().isBlank()) {
-      ctx.status(400).json(Map.of("error", "csv content is required"));
+      writeErrorEnvelope(
+          ctx, 400, null, "csv", ErrorCode.MISSING_FIELD.name(), "csv content is required");
       return;
     }
     FileProfile profile = csvFileProfiler.profileString(req.csv());
@@ -259,7 +429,7 @@ public final class BondWebServer implements AutoCloseable {
     LocalDate valDate =
         req.valuationDate() == null || req.valuationDate().isBlank()
             ? LocalDate.of(2026, 3, 16)
-            : LocalDate.parse(req.valuationDate().trim());
+            : BondValidator.parseFlexibleDate(req.valuationDate());
     int lag = req.settlementLag() == null ? 1 : req.settlementLag();
     Path tempIn = Files.createTempFile("yubi-batch-in-", ".csv");
     Path tempOut = Files.createTempFile("yubi-batch-out-", ".csv");
@@ -277,13 +447,125 @@ public final class BondWebServer implements AutoCloseable {
     }
   }
 
+  private void handleFlexibleImport(Context ctx, boolean previewOnly) throws IOException {
+    FlexibleImportRequest req = ctx.bodyAsClass(FlexibleImportRequest.class);
+    LocalDate valDate =
+        req.valuationDate() == null || req.valuationDate().isBlank()
+            ? null
+            : ImportValidator.parseImportDate(req.valuationDate());
+    ImportOutcome outcome =
+        flexibleImportService.execute(
+            new ImportConfig(
+                req.content(),
+                req.observationsContent(),
+                "web-upload",
+                req.observationsContent() == null ? null : "web-observations",
+                "IN_MUMBAI",
+                valDate,
+                req.overrideValuationDate(),
+                req.settlementLag(),
+                parseQuoteChoice(req.quoteChoice()),
+                req.confirmMappings(),
+                req.observationConfirmMappings(),
+                parseUnitOverrides(req.confirmUnits()),
+                parseUnitOverrides(req.observationConfirmUnits()),
+                previewOnly,
+                null,
+                null));
+
+    List<ApiErrorDetail> schemaErrs = new ArrayList<>();
+    for (ValidationError e : outcome.importResult().schemaErrors()) {
+      schemaErrs.add(new ApiErrorDetail(e.row(), e.field(), e.code().name(), e.message()));
+    }
+    List<FieldMappingDetailDto> detailDtos = new ArrayList<>();
+    for (FieldMappingDetail d : outcome.mappingDetails()) {
+      detailDtos.add(
+          new FieldMappingDetailDto(
+              d.columnIndex(),
+              d.sourceField(),
+              d.canonicalTarget(),
+              d.layer().name(),
+              d.confidenceScore(),
+              d.confidenceBadge(),
+              d.evidence(),
+              d.candidates(),
+              d.unit().name(),
+              d.unitAmbiguous(),
+              d.requiresConfirmation()));
+    }
+    List<IneligibleBondDto> ineligibleDtos = new ArrayList<>();
+    for (CanonicalBond bad : outcome.importResult().ineligible()) {
+      List<ApiErrorDetail> rowErrs = new ArrayList<>();
+      for (ValidationError e : bad.errors()) {
+        rowErrs.add(new ApiErrorDetail(e.row(), e.field(), e.code().name(), e.message()));
+      }
+      ineligibleDtos.add(
+          new IneligibleBondDto(bad.row(), bad.isin(), bad.missingFields(), List.copyOf(rowErrs)));
+    }
+
+    int status = "ERR".equals(outcome.status()) ? 400 : 200;
+    ctx.status(status)
+        .json(
+            new FlexibleImportResponse(
+                outcome.status(),
+                List.copyOf(schemaErrs),
+                outcome.summaryMessage(),
+                outcome.importResult().detectedFormat(),
+                outcome.priceable(),
+                outcome.missingTermFields(),
+                outcome.headerFingerprint(),
+                outcome.usedSavedMappings(),
+                outcome.dataRowsRead(),
+                outcome.explicitSettlementLag(),
+                outcome.importResult().fieldMappings(),
+                outcome.importResult().confirmedMappings(),
+                List.copyOf(detailDtos),
+                outcome.importResult().eligible().size(),
+                outcome.importResult().ineligible().size(),
+                outcome.groupedIneligibleReasons(),
+                outcome.importResult().unquotedMasterIsins(),
+                outcome.importResult().unmatchedObservationIsins(),
+                List.copyOf(ineligibleDtos),
+                outcome.pricedRows(),
+                outcome.priceDiffSummary(),
+                outcome.manifest(),
+                outcome.csvOutput()));
+  }
+
+  private static Map<String, QuoteUnit> parseUnitOverrides(Map<String, String> rawUnits) {
+    if (rawUnits == null || rawUnits.isEmpty()) {
+      return Map.of();
+    }
+    Map<String, QuoteUnit> out = new LinkedHashMap<>();
+    for (Map.Entry<String, String> entry : rawUnits.entrySet()) {
+      if (entry.getValue() == null || entry.getValue().isBlank()) {
+        continue;
+      }
+      try {
+        out.put(
+            entry.getKey(),
+            QuoteUnit.valueOf(entry.getValue().trim().toUpperCase(java.util.Locale.ROOT)));
+      } catch (IllegalArgumentException ex) {
+        throw new IllegalArgumentException(
+            "Unsupported unit '" + entry.getValue() + "' for field '" + entry.getKey() + "'");
+      }
+    }
+    return Map.copyOf(out);
+  }
+
   private void handleJoinBatch(Context ctx) throws IOException {
     JoinBatchRequest req = ctx.bodyAsClass(JoinBatchRequest.class);
     if (req.masterCsv() == null
         || req.masterCsv().isBlank()
         || req.tradeCsv() == null
         || req.tradeCsv().isBlank()) {
-      ctx.status(400).json(Map.of("error", "masterCsv and tradeCsv are required"));
+      writeErrorEnvelope(
+          ctx,
+          400,
+          null,
+          "masterCsv",
+          ErrorCode.MISSING_FIELD.name(),
+          "masterCsv and tradeCsv are required");
       return;
     }
     FileProfile masterProfile = csvFileProfiler.profileString(req.masterCsv());
@@ -481,7 +763,7 @@ public final class BondWebServer implements AutoCloseable {
                   1,
                   100_000,
                   0,
-                  new ColumnMapper()));
+                  columnMapper));
     } finally {
       Files.deleteIfExists(tempOut);
     }

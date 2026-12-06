@@ -40,10 +40,11 @@ java -jar target/bond-engine.jar price-batch \
 java -jar target/bond-engine.jar serve --port 8080 --web-dir web --data-dir data
 ```
 
-### Extended Modules (Phases 10–12)
+### Extended Modules (Phases 10–12 & Flexible Import)
 - **Phase 10 (Yield & Spread Curves):** `YieldCurve`, `SpreadCurve`, `LinearInterpolator`, `LogDiscountInterpolator`, continuous zero-rate normalization, bps-to-decimal boundary conversion, and `QuoteType.CURVE`.
 - **Phase 11 (Order-Book Elasticity):** `OrderBook` + `ElasticityModel` (`ASSUMPTION_BASED` midpoint demand curve, arc elasticity, OLS log-log regression) and `MarketQuotesReader` for `data/sample/market_quotes.json`.
-- **Phase 12 (Offline Web API & UI):** `BondWebServer` (Javalin `6.7.0` `/api/*` endpoints) + five offline pages in `web/` powered by local Chart.js `4.4.8` (`web/vendor/chart.umd.min.js`, zero external CDN).
+- **Phase 12 (Offline Web API & UI):** `BondWebServer` (Javalin `6.7.0` `/api/*` endpoints, `50 MiB` request cap) + five offline pages in `web/` powered by local Chart.js `4.4.8` (`web/vendor/chart.umd.min.js`, zero external CDN).
+- **Flexible Import Layer (see `SUPPORTED_FORMATS.md`):** Deterministic 4-layer schema resolver (`AliasMappingResolver`, `InputFormatDetector`, `SavedMappingStore`, `ImportValidator`, `FlexibleImportService`) supporting heterogeneous CSV/JSON masters, NSE trade reports, ISIN joins, and strict non-fabrication of missing bond terms.
 
 ---
 
@@ -95,5 +96,5 @@ Every dependency, Maven plugin, wrapper distribution, and Docker base image uses
 
 ## Verification Summary
 
-- **76 automated tests** across unit, edge (`29 Feb`, EOM, zero/negative yields, 100-year bond, matured), invariant, `jqwik` property (`600` randomized checks), `DecimalOracle` `BigDecimal` parity (`10,000` random bonds within `1e-9`), `ArchUnit` hexagonal rules, 30%-garbage-row resilience, cross-thread SHA-256 determinism, curve/spread pricing, order-book elasticity, and Javalin HTTP/UI E2E verification.
-- **1M-bond benchmark:** `202,603 bonds/sec` (`4.936 s`, `p50 = 252.03 ms`, `p99 = 613.25 ms` on 12-core Windows 11); runs within `-Xmx256m` at `166,630 bonds/sec` (`6.001 s`) with byte-identical output SHA-256.
+- **110 automated tests** (`make test-local`: `0` failures, `0` errors, `0` skipped) across unit, edge (`29 Feb`, EOM, zero/negative yields, 100-year bond, matured), invariant (`eligible + ineligible == dataRowsRead`), `jqwik` property tests, `DecimalOracle` `BigDecimal` parity (`10,000` random bonds within `1e-9`), `ArchUnit` hexagonal rules, 30%-garbage-row resilience, cross-thread SHA-256 determinism, curve/spread pricing, order-book elasticity, 4-layer flexible-import fixtures, and Javalin HTTP/UI E2E verification.
+- **1M-bond benchmark (`make bench`):** `156,679 bonds/sec` (`6.382 s`, `p50 = 328.93 ms`, `p99 = 572.84 ms` on 12-core Windows 11, `-Xmx4014m`), output SHA-256 `a2161506df9975bb179bb592ce8baeaa3d0c07de32140b977699d453dcdfe4a8`. See `AI_LOG.md` for the mandatory AI mistake & fix audit log.

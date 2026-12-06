@@ -1,0 +1,17 @@
+{
+  "isin": "INE583D07695",
+  "issueDate": "2024-01-15",
+  "maturityDate": "2029-01-15",
+  "faceValue": 1000,
+  "couponType": "FIXED",
+  "couponRate": 0.0825,
+  "frequency": 2,
+  "dayCount": "ACT/365",
+  "rollConvention": "MODIFIED_FOLLOWING",
+  "calendarId": "IN_MUMBAI",
+  "stubType": "NONE",
+  "currency": "INR",
+  "quoteType": "YIELD",
+  "quoteValue": 0.108834,
+  "valuationDate": "2026-12-04"
+}

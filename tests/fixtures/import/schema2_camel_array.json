@@ -1,0 +1,30 @@
+[
+  {
+    "Bond&nbsp;Id": " INE583D07695 ",
+    "issueDate": "15-Jan-2024",
+    "maturityDate": "15-Jan-2029",
+    "parValue": 1000,
+    "couponType": "FIXED",
+    "couponRate": 0.0825,
+    "paymentsPerYear": 2,
+    "dayCount": "ACT/365",
+    "calendarId": "IN_MUMBAI",
+    "quoteType": "YIELD",
+    "Weighted Average Yield (YTM) (%)": 10.8834,
+    "tradeDate": "04-Dec-26"
+  },
+  {
+    "Bond&nbsp;Id": "INE115A07OF5 ",
+    "issueDate": "2024-02-01",
+    "maturityDate": "2029-02-01",
+    "parValue": 1000,
+    "couponType": "FIXED",
+    "couponRate": 0.085,
+    "paymentsPerYear": 2,
+    "dayCount": "ACT/365",
+    "calendarId": "IN_MUMBAI",
+    "quoteType": "YIELD",
+    "Weighted Average Yield (YTM) (%)": 8.5,
+    "tradeDate": "04-Dec-26"
+  }
+]

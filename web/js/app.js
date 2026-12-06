@@ -3,15 +3,35 @@ async function fetchJson(url, options = {}) {
     headers: { "Content-Type": "application/json", ...(options.headers || {}) },
     ...options,
   });
+  const contentType = response.headers.get("content-type") || "";
   const text = await response.text();
   let data = null;
-  try {
-    data = text ? JSON.parse(text) : null;
-  } catch {
-    throw new Error(`Invalid JSON from ${url}`);
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      const snippet = text.replace(/\s+/g, " ").trim().slice(0, 180);
+      throw new Error(
+        `Unexpected non-JSON response (HTTP ${response.status}, ${contentType || "unknown type"}): ${
+          snippet || response.statusText || "empty body"
+        }`
+      );
+    }
   }
   if (!response.ok) {
-    throw new Error((data && (data.error || data.errorDetail)) || `HTTP ${response.status}`);
+    const firstErr =
+      data && Array.isArray(data.errors) && data.errors.length > 0 ? data.errors[0] : null;
+    const msg =
+      (firstErr && (firstErr.code ? `${firstErr.code}: ${firstErr.message}` : firstErr.message)) ||
+      (data && (data.error || data.errorDetail || data.errorMessage)) ||
+      `HTTP ${response.status} ${response.statusText || ""}`.trim();
+    const err = new Error(msg);
+    err.status = response.status;
+    err.payload = data;
+    throw err;
+  }
+  if (data === null) {
+    throw new Error(`Empty response body from ${url} (HTTP ${response.status})`);
   }
   return data;
 }

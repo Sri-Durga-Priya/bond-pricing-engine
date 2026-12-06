@@ -154,6 +154,8 @@ async function submitPrice() {
     renderSchedule(res.cashFlows || []);
   } catch (err) {
     showBanner(statusEl, "err", err.message);
+    resultCard.hidden = true;
+    scheduleCard.hidden = true;
   } finally {
     priceBtn.disabled = false;
   }

@@ -4,6 +4,7 @@ import com.yubi.bondengine.adapters.out.csv.ColumnMapper;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.StringReader;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -113,13 +114,13 @@ public final class CsvFileProfiler {
       FileKind kind = classify(canonicals);
       String msg = formatSummaryMessage(kind, rows);
       return new FileProfile(kind, rows, List.copyOf(rawHeaders), List.copyOf(normalized), msg);
-    } catch (IllegalArgumentException | IllegalStateException ex) {
+    } catch (UncheckedIOException | IllegalArgumentException | IllegalStateException ex) {
       return new FileProfile(
           FileKind.UNKNOWN,
           0L,
           List.of(),
           List.of(),
-          "Unknown CSV file format with 0 rows; unable to parse CSV header.");
+          "Unknown CSV file format with 0 rows; malformed CSV syntax.");
     }
   }
 
