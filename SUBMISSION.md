@@ -39,7 +39,12 @@ Javalin `6.7.0` serves five offline pages with local Chart.js `4.4.8` (no CDN, `
 `ColumnMapper` maps headers once to `int[16]`. `JoinedBatchService` indexes masters in an array-backed `CompactMasterIndex` so 1M master+quote joins fit `-Xmx256m`. YTM uses analytic `NewtonSolver` with `BrentSolver` fallback (`[-0.5, 5.0]`, tol `1e-12`, max `100` iterations).
 
 ## 5. Invariants, Concurrency & Edge Conditions
-- **Finance terms:** *Accrued interest*: coupon earned since last coupon date. *Dirty price*: present value of cash flows per 100 face. *Clean price*: dirty minus accrued. *YTM*: annual yield compounded `f` times/year matching dirty price. *Modified duration* and *convexity*: first/second yield sensitivities. *DV01*: `modifiedDuration * dirty * 0.0001`.
+- **Finance terms:**
+*Accrued interest*: coupon earned since last coupon date.
+*Dirty price*: present value of cash flows per 100 face.
+*Clean price*: dirty minus accrued. *YTM*: annual yield compounded `f` times/year matching dirty price.
+*Modified duration* and *convexity*: first/second yield sensitivities.
+*DV01*: `modifiedDuration * dirty * 0.0001`.
 - **Invariants (`117` tests):** Round-trip `< 1e-9`, yield monotonicity, zero-coupon closed form, `BigDecimal` parity (`10,000` bonds `< 1e-9`), `eligible + ineligible == dataRowsRead`, 30% bad rows, `29 Feb`, EOM, negative/zero yields, 100-year bonds.
 - **Concurrency:** `100,000`-row chunks run lock-free into disjoint `PriceResult[]` indices and serialize in input order.
 
@@ -57,7 +62,7 @@ Three measured `10x` bottlenecks (`10M+` rows):
 3. **Sequential `CsvBatchWriter` (`12.8%`) & `FlexibleImportService` buffering:** Fix via worker-sharded outputs and streaming flexible import.
 
 ## 8. AI Assistance Audit Log
-Built using an LLM pair-programming assistant gated by human review and tests (`AI_LOG.md`):
+Built using an LLM pair-programming assistant gated by human review and tests :
 1. **Convexity Cancellation:** *Problem:* `h = 1e-6` caused `1.66e-4` finite-difference error. *How found:* `RiskCalculatorTest`. *Fix:* Used $h = 10^{-4}$.
 2. **`-Xmx256m` Cache OOM:** *Problem:* `ScheduleCache` (`65,536`) exhausted `-Xmx256m`. *How found:* Bounded-heap run. *Fix:* Capped to `4,096`.
 3. **Preview `0/0/0/0` Bug:** *Problem:* Descriptive unrecognized dates (`Next Interest Payment Date`) returned `HTTP 400` with `0` evaluated rows. *How found:* UI/API reproduction. *Fix:* Scoped blocking ambiguity to opaque headers and enforced `eligible + ineligible == dataRowsRead`.
