@@ -33,10 +33,14 @@ document.querySelectorAll("[data-sample]").forEach((btn) => {
 
 document.querySelectorAll("[data-edge]").forEach((btn) => {
   btn.addEventListener("click", async () => {
-    const b = EDGE_BOOKS[btn.dataset.edge];
-    loadBookIntoEditor(b);
-    const res = await fetchJson("/api/orderbooks/analyze", { method: "POST", body: JSON.stringify(b) });
-    renderAnalysis(res);
+    try {
+      const b = EDGE_BOOKS[btn.dataset.edge];
+      loadBookIntoEditor(b);
+      const res = await fetchJson("/api/orderbooks/analyze", { method: "POST", body: JSON.stringify(b) });
+      renderAnalysis(res);
+    } catch (err) {
+      showBanner(obStatus, "err", err.message || "Unexpected request error.");
+    }
   });
 });
 

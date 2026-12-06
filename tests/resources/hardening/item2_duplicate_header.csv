@@ -1,0 +1,3 @@
+isin,isin,issue_date,maturity_date,face_value,coupon_type,coupon_rate,frequency,day_count,calendar_id,quote_type,quote_value
+INE583D07695,DUP,2024-01-15,2029-01-15,1000,FIXED,0.0825,2,ACT/365,IN_MUMBAI,YIELD,0.108834
+INE115A07OF5,DUP2,2024-02-01,2029-02-01,1000,FIXED,0.0850,2,ACT/365,IN_MUMBAI,YIELD,0.0850

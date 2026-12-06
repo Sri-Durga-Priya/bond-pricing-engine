@@ -2,6 +2,8 @@ package com.yubi.bondengine.application;
 
 import com.yubi.bondengine.adapters.out.csv.ColumnMapper;
 import com.yubi.bondengine.adapters.out.csv.ColumnMapper.QuoteUnit;
+import com.yubi.bondengine.adapters.out.csv.CsvSupport;
+import com.yubi.bondengine.adapters.out.csv.CsvSupport.PreparedCsv;
 import com.yubi.bondengine.adapters.out.csv.OutputRounding;
 import com.yubi.bondengine.adapters.out.json.RunManifest;
 import com.yubi.bondengine.adapters.out.json.RunManifestWriter;
@@ -13,9 +15,9 @@ import com.yubi.bondengine.domain.model.PriceResult;
 import com.yubi.bondengine.domain.model.QuoteType;
 import com.yubi.bondengine.domain.validation.BondValidator;
 import com.yubi.bondengine.domain.validation.RawBondInput;
+import com.yubi.bondengine.domain.validation.ValueParser;
 import java.io.BufferedWriter;
 import java.io.IOException;
-import java.io.Reader;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -23,16 +25,15 @@ import java.nio.file.Path;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
-import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
 
@@ -44,15 +45,6 @@ import org.apache.commons.csv.CSVRecord;
 public final class JoinedBatchService {
 
   private static final BigDecimal ONE_HUNDRED = BigDecimal.valueOf(100);
-  private static final CSVFormat CSV_FORMAT =
-      CSVFormat.DEFAULT
-          .builder()
-          .setHeader()
-          .setSkipHeaderRecord(true)
-          .setIgnoreEmptyLines(true)
-          .setIgnoreSurroundingSpaces(true)
-          .setTrim(true)
-          .get();
 
   private static final String OUTPUT_HEADER =
       "row_index,isin,trade_date,valuation_date,settlement_date,status,error_code,error_detail,"
@@ -129,7 +121,7 @@ public final class JoinedBatchService {
         config.quoteChoice() != null ? config.quoteChoice() : QuoteChoice.WEIGHTED_AVERAGE_YIELD;
     int lag = Math.max(0, config.settlementLag());
 
-    MasterIndex masterIndex = indexBondMaster(config.bondMasterCsv(), mapper);
+    CompactMasterIndex masterIndex = indexBondMaster(config.bondMasterCsv(), mapper);
     String inputSha = RunManifestWriter.sha256(config.tradeOrQuoteCsv());
 
     long totalRows = 0L;
@@ -140,7 +132,6 @@ public final class JoinedBatchService {
     long above05 = 0L;
     boolean hasTradeDateCol = false;
     Map<ErrorCode, Long> errorBreakdown = new EnumMap<>(ErrorCode.class);
-    Set<String> matchedMasterIsins = new HashSet<>();
     List<JoinedRow> previewRows = new ArrayList<>();
 
     Path parent = config.outputCsv().getParent();
@@ -148,14 +139,18 @@ public final class JoinedBatchService {
       Files.createDirectories(parent);
     }
 
-    try (Reader reader = Files.newBufferedReader(config.tradeOrQuoteCsv(), StandardCharsets.UTF_8);
-        CSVParser parser = CSV_FORMAT.parse(reader);
+    try (PreparedCsv prepared = CsvSupport.open(config.tradeOrQuoteCsv());
+        CSVParser parser = prepared.format().parse(prepared.reader());
         BufferedWriter writer =
             new BufferedWriter(
                 Files.newBufferedWriter(config.outputCsv(), StandardCharsets.UTF_8), 65_536)) {
+      List<String> headers = parser.getHeaderNames();
+      Optional<String> headerErr = CsvSupport.validateHeaders(headers);
+      if (headerErr.isPresent()) {
+        throw new IllegalArgumentException(headerErr.get());
+      }
       writer.write(OUTPUT_HEADER);
 
-      List<String> headers = parser.getHeaderNames();
       Map<String, Integer> cols = mapper.resolveCanonicalColumns(headers);
       int isinIdx = cols.getOrDefault("isin", -1);
       int tradeDateIdx = cols.getOrDefault(ColumnMapper.CANONICAL_VALUATION_DATE, -1);
@@ -171,6 +166,9 @@ public final class JoinedBatchService {
           choice == QuoteChoice.WEIGHTED_AVERAGE_PRICE ? QuoteType.CLEAN_PRICE : QuoteType.YIELD;
 
       for (CSVRecord record : parser) {
+        if (CsvSupport.isEffectivelyBlankRecord(record)) {
+          continue;
+        }
         long rowIndex = totalRows++;
         JoinedRow row =
             processJoinedRow(
@@ -183,7 +181,6 @@ public final class JoinedBatchService {
                 quoteUnit,
                 targetQuoteType,
                 masterIndex,
-                matchedMasterIsins,
                 config.valuationDate(),
                 config.overrideValuationDate(),
                 lag);
@@ -214,6 +211,11 @@ public final class JoinedBatchService {
           previewRows.add(row);
         }
       }
+    }
+
+    if (totalRows == 0L) {
+      throw new IllegalArgumentException(
+          "0 rows read from trade/quote input: file contains headers only or zero data records.");
     }
 
     String outputSha = RunManifestWriter.sha256(config.outputCsv());
@@ -247,18 +249,14 @@ public final class JoinedBatchService {
       RunManifestWriter.write(config.manifestJson(), manifest);
     }
 
-    List<String> unquoted = new ArrayList<>();
-    for (String validIsin : masterIndex.validIsins()) {
-      if (!matchedMasterIsins.contains(validIsin)) {
-        unquoted.add(validIsin);
-      }
-    }
+    List<String> unquoted = masterIndex.collectUnquotedIsins();
+    List<String> conflicts = masterIndex.collectConflictingIsins();
 
     return new JoinReport(
         manifest,
         new PriceDiffSummary(within005, between005And05, above05),
-        List.copyOf(unquoted),
-        List.copyOf(masterIndex.conflictingIsins()),
+        unquoted,
+        conflicts,
         List.copyOf(previewRows));
   }
 
@@ -271,8 +269,7 @@ public final class JoinedBatchService {
       int quoteIdx,
       QuoteUnit quoteUnit,
       QuoteType quoteType,
-      MasterIndex masterIndex,
-      Set<String> matchedMasterIsins,
+      CompactMasterIndex masterIndex,
       LocalDate fallbackValuationDate,
       boolean overrideValuationDate,
       int lag) {
@@ -288,7 +285,7 @@ public final class JoinedBatchService {
       rowValDate = fallbackValuationDate;
     } else if (tradeDateIdx >= 0 && !isBlankOrDash(rawTradeDate)) {
       try {
-        rowValDate = BondValidator.parseFlexibleDate(rawTradeDate);
+        rowValDate = ValueParser.parseDate(rawTradeDate, true);
       } catch (DateTimeParseException ex) {
         return errRow(
             rowIndex,
@@ -297,7 +294,7 @@ public final class JoinedBatchService {
             "",
             "",
             ErrorCode.BAD_DATE,
-            "invalid tradeDate: " + rawTradeDate,
+            "invalid tradeDate: " + ValueParser.snippet(ex.getMessage()),
             formattedReportedPrice);
       }
     } else {
@@ -334,8 +331,8 @@ public final class JoinedBatchService {
           formattedReportedPrice);
     }
 
-    MasterEntry entry = masterIndex.entries().get(isin);
-    if (entry == null) {
+    int slot = masterIndex.findSlot(isin);
+    if (slot < 0) {
       return errRow(
           rowIndex,
           isin,
@@ -346,7 +343,7 @@ public final class JoinedBatchService {
           "no bond master term sheet for ISIN " + isin,
           formattedReportedPrice);
     }
-    if (entry.conflict()) {
+    if (masterIndex.isConflict(slot)) {
       return errRow(
           rowIndex,
           isin,
@@ -358,7 +355,7 @@ public final class JoinedBatchService {
           formattedReportedPrice);
     }
 
-    matchedMasterIsins.add(isin);
+    masterIndex.markMatched(slot);
     String rawQuote = cell(record, quoteIdx).trim();
     if (isBlankOrDash(rawQuote)) {
       return errRow(
@@ -372,26 +369,9 @@ public final class JoinedBatchService {
           formattedReportedPrice);
     }
 
-    String convertedQuote;
-    try {
-      BigDecimal parsed = new BigDecimal(rawQuote);
-      double finiteCheck = parsed.doubleValue();
-      if (!Double.isFinite(finiteCheck)) {
-        return errRow(
-            rowIndex,
-            isin,
-            rawTradeDate,
-            valDateStr,
-            settleDateStr,
-            ErrorCode.BAD_NUMBER,
-            "non-finite quote value: " + rawQuote,
-            formattedReportedPrice);
-      }
-      convertedQuote =
-          quoteUnit == QuoteUnit.PERCENT
-              ? parsed.divide(ONE_HUNDRED).stripTrailingZeros().toPlainString()
-              : parsed.toPlainString();
-    } catch (NumberFormatException ex) {
+    boolean allowPercent = quoteType != QuoteType.CLEAN_PRICE && quoteType != QuoteType.DIRTY_PRICE;
+    ValueParser.ParsedNumber parsedNum = ValueParser.parseNumber(rawQuote, allowPercent);
+    if (parsedNum == null) {
       return errRow(
           rowIndex,
           isin,
@@ -399,29 +379,21 @@ public final class JoinedBatchService {
           valDateStr,
           settleDateStr,
           ErrorCode.BAD_NUMBER,
-          "non-numeric quote value: " + rawQuote,
+          "non-numeric quote value: " + ValueParser.snippet(rawQuote),
           formattedReportedPrice);
     }
+    String convertedQuote;
+    if (parsedNum.hasPercentSuffix()) {
+      convertedQuote = parsedNum.decimalValue().stripTrailingZeros().toPlainString();
+    } else if (quoteUnit == QuoteUnit.PERCENT) {
+      convertedQuote =
+          parsedNum.decimalValue().divide(ONE_HUNDRED).stripTrailingZeros().toPlainString();
+    } else {
+      convertedQuote = parsedNum.decimalValue().toPlainString();
+    }
 
-    RawBondInput master = entry.raw();
     RawBondInput joined =
-        new RawBondInput(
-            isin,
-            master.issueDate(),
-            master.maturityDate(),
-            master.faceValue(),
-            master.couponType(),
-            master.couponRate(),
-            master.frequency(),
-            master.dayCount(),
-            master.rollConvention(),
-            master.calendarId(),
-            master.stubType(),
-            master.currency(),
-            master.discountCurveId(),
-            master.spreadCurveId(),
-            quoteType.name(),
-            convertedQuote);
+        masterIndex.buildJoinedRawBondInput(slot, isin, quoteType, convertedQuote);
 
     PriceResult res = pricingService.price(joined, rowValDate, lag);
     if (res instanceof PriceResult.Err err) {
@@ -472,34 +444,37 @@ public final class JoinedBatchService {
     };
   }
 
-  private static MasterIndex indexBondMaster(Path bondMasterCsv, ColumnMapper mapper)
+  private static CompactMasterIndex indexBondMaster(Path bondMasterCsv, ColumnMapper mapper)
       throws IOException {
-    Map<String, MasterEntry> entries = new HashMap<>();
-    Set<String> validIsins = new TreeSet<>();
-    Set<String> conflictingIsins = new TreeSet<>();
-
-    try (Reader reader = Files.newBufferedReader(bondMasterCsv, StandardCharsets.UTF_8);
-        CSVParser parser = CSV_FORMAT.parse(reader)) {
-      int[] indices = mapper.resolveHeaderIndices(parser.getHeaderNames());
+    CompactMasterIndex index = new CompactMasterIndex();
+    long masterRows = 0L;
+    try (PreparedCsv prepared = CsvSupport.open(bondMasterCsv);
+        CSVParser parser = prepared.format().parse(prepared.reader())) {
+      List<String> headers = parser.getHeaderNames();
+      Optional<String> headerErr = CsvSupport.validateHeaders(headers);
+      if (headerErr.isPresent()) {
+        throw new IllegalArgumentException(headerErr.get());
+      }
+      int[] indices = mapper.resolveHeaderIndices(headers);
       for (CSVRecord record : parser) {
+        if (CsvSupport.isEffectivelyBlankRecord(record)) {
+          continue;
+        }
+        masterRows++;
         RawBondInput raw = ColumnMapper.mapRecord(record, indices);
         String isin = ColumnMapper.normalizeIsin(raw.isin());
         if (isin.isEmpty()) {
           continue;
         }
         String signature = termSheetSignature(raw);
-        MasterEntry existing = entries.get(isin);
-        if (existing == null) {
-          entries.put(isin, new MasterEntry(raw, signature, false));
-          validIsins.add(isin);
-        } else if (!existing.conflict() && !existing.signature().equals(signature)) {
-          entries.put(isin, new MasterEntry(existing.raw(), existing.signature(), true));
-          validIsins.remove(isin);
-          conflictingIsins.add(isin);
-        }
+        index.putOrCheckConflict(isin, raw, signature);
       }
     }
-    return new MasterIndex(entries, validIsins, conflictingIsins);
+    if (masterRows == 0L) {
+      throw new IllegalArgumentException(
+          "0 rows read from bond master input: file contains headers only or zero data records.");
+    }
+    return index;
   }
 
   private static String termSheetSignature(RawBondInput raw) {
@@ -544,14 +519,14 @@ public final class JoinedBatchService {
   }
 
   private static String normalizeNumberToken(String raw) {
-    if (raw == null || raw.trim().isEmpty()) {
+    if (ValueParser.isMissingToken(raw)) {
       return "";
     }
-    try {
-      return new BigDecimal(raw.trim()).stripTrailingZeros().toPlainString();
-    } catch (NumberFormatException ex) {
-      return raw.trim();
+    ValueParser.ParsedNumber parsed = ValueParser.parseNumber(raw, true);
+    if (parsed != null) {
+      return parsed.decimalValue().stripTrailingZeros().toPlainString();
     }
+    return raw.trim();
   }
 
   private static String normalizeDayCountToken(String raw) {
@@ -572,23 +547,15 @@ public final class JoinedBatchService {
   }
 
   private static boolean isBlankOrDash(String raw) {
-    if (raw == null) {
-      return true;
-    }
-    String trimmed = raw.trim();
-    return trimmed.isEmpty() || "-".equals(trimmed);
+    return ValueParser.isMissingToken(raw);
   }
 
   private static Double parseOptionalFiniteDouble(String raw) {
     if (isBlankOrDash(raw)) {
       return null;
     }
-    try {
-      double v = Double.parseDouble(raw);
-      return Double.isFinite(v) ? v : null;
-    } catch (NumberFormatException ex) {
-      return null;
-    }
+    ValueParser.ParsedNumber parsed = ValueParser.parseNumber(raw, false);
+    return parsed == null ? null : parsed.value();
   }
 
   private static JoinedRow errRow(
@@ -681,8 +648,333 @@ public final class JoinedBatchService {
     sb.append('"');
   }
 
-  private record MasterEntry(RawBondInput raw, String signature, boolean conflict) {}
+  /**
+   * Compact primitive-backed open-addressing index keeping 1M unique bond masters around ~60-75 MB
+   * heap so 1M master + 1M quote CSV joins succeed within {@code -Xmx256m}.
+   */
+  private static final class CompactMasterIndex {
+    private static final byte FLAG_CONFLICT = 1;
+    private static final byte FLAG_MATCHED = 2;
+    private static final byte FLAG_FALLBACK = 4;
 
-  private record MasterIndex(
-      Map<String, MasterEntry> entries, Set<String> validIsins, Set<String> conflictingIsins) {}
+    private final List<String> stringDict = new ArrayList<>();
+    private final Map<String, Integer> stringInternMap = new HashMap<>();
+    private final Map<Integer, RawBondInput> fallbackRaw = new HashMap<>();
+
+    private byte[] isinData = new byte[4096];
+    private int isinDataLen = 0;
+    private int[] isinOffsets = new int[257];
+    private int[] issueEpochDays = new int[256];
+    private int[] maturityEpochDays = new int[256];
+    private double[] faceValues = new double[256];
+    private double[] couponRates = new double[256];
+    private int[] frequencies = new int[256];
+    private long[] sigHashes = new long[256];
+    private short[] couponTypeIdx = new short[256];
+    private short[] dayCountIdx = new short[256];
+    private short[] rollIdx = new short[256];
+    private short[] calIdx = new short[256];
+    private short[] stubIdx = new short[256];
+    private short[] currIdx = new short[256];
+    private short[] discIdx = new short[256];
+    private short[] spreadIdx = new short[256];
+    private byte[] state = new byte[256];
+    private int size = 0;
+
+    private int[] hashSlots;
+
+    CompactMasterIndex() {
+      this.hashSlots = new int[512];
+      Arrays.fill(this.hashSlots, -1);
+      internString("");
+    }
+
+    void putOrCheckConflict(String isin, RawBondInput raw, String signature) {
+      byte[] keyBytes = isin.getBytes(StandardCharsets.UTF_8);
+      long sigHash = fnv1a64(signature);
+      if ((size + 1) * 10 >= hashSlots.length * 7) {
+        rehash(hashSlots.length * 2);
+      }
+      int mask = hashSlots.length - 1;
+      int pos = mixHash(keyBytes) & mask;
+      while (true) {
+        int slot = hashSlots[pos];
+        if (slot == -1) {
+          int newSlot = appendEntry(keyBytes, raw, sigHash);
+          hashSlots[pos] = newSlot;
+          return;
+        }
+        if (equalsIsin(slot, keyBytes)) {
+          if ((state[slot] & FLAG_CONFLICT) == 0 && !matchesEntry(slot, raw, sigHash)) {
+            state[slot] |= FLAG_CONFLICT;
+          }
+          return;
+        }
+        pos = (pos + 1) & mask;
+      }
+    }
+
+    int findSlot(String isin) {
+      byte[] keyBytes = isin.getBytes(StandardCharsets.UTF_8);
+      int mask = hashSlots.length - 1;
+      int pos = mixHash(keyBytes) & mask;
+      while (true) {
+        int slot = hashSlots[pos];
+        if (slot == -1) {
+          return -1;
+        }
+        if (equalsIsin(slot, keyBytes)) {
+          return slot;
+        }
+        pos = (pos + 1) & mask;
+      }
+    }
+
+    boolean isConflict(int slot) {
+      return (state[slot] & FLAG_CONFLICT) != 0;
+    }
+
+    void markMatched(int slot) {
+      state[slot] |= FLAG_MATCHED;
+    }
+
+    RawBondInput buildJoinedRawBondInput(
+        int slot, String isin, QuoteType quoteType, String convertedQuote) {
+      if ((state[slot] & FLAG_FALLBACK) != 0) {
+        RawBondInput raw = fallbackRaw.get(slot);
+        return new RawBondInput(
+            isin,
+            raw.issueDate(),
+            raw.maturityDate(),
+            raw.faceValue(),
+            raw.couponType(),
+            raw.couponRate(),
+            raw.frequency(),
+            raw.dayCount(),
+            raw.rollConvention(),
+            raw.calendarId(),
+            raw.stubType(),
+            raw.currency(),
+            raw.discountCurveId(),
+            raw.spreadCurveId(),
+            quoteType.name(),
+            convertedQuote);
+      }
+      return new RawBondInput(
+          isin,
+          LocalDate.ofEpochDay(issueEpochDays[slot]).toString(),
+          LocalDate.ofEpochDay(maturityEpochDays[slot]).toString(),
+          Double.toString(faceValues[slot]),
+          stringDict.get(couponTypeIdx[slot]),
+          Double.toString(couponRates[slot]),
+          Integer.toString(frequencies[slot]),
+          stringDict.get(dayCountIdx[slot]),
+          stringDict.get(rollIdx[slot]),
+          stringDict.get(calIdx[slot]),
+          stringDict.get(stubIdx[slot]),
+          stringDict.get(currIdx[slot]),
+          nullIfEmpty(stringDict.get(discIdx[slot])),
+          nullIfEmpty(stringDict.get(spreadIdx[slot])),
+          quoteType.name(),
+          convertedQuote);
+    }
+
+    List<String> collectUnquotedIsins() {
+      Set<String> out = new TreeSet<>();
+      for (int i = 0; i < size; i++) {
+        if ((state[i] & FLAG_CONFLICT) == 0 && (state[i] & FLAG_MATCHED) == 0) {
+          out.add(readIsin(i));
+        }
+      }
+      return List.copyOf(out);
+    }
+
+    List<String> collectConflictingIsins() {
+      Set<String> out = new TreeSet<>();
+      for (int i = 0; i < size; i++) {
+        if ((state[i] & FLAG_CONFLICT) != 0) {
+          out.add(readIsin(i));
+        }
+      }
+      return List.copyOf(out);
+    }
+
+    private int appendEntry(byte[] keyBytes, RawBondInput raw, long sigHash) {
+      if (size >= issueEpochDays.length) {
+        growCapacity(issueEpochDays.length * 2);
+      }
+      int slot = size++;
+      isinOffsets[slot] = isinDataLen;
+      ensureIsinCapacity(isinDataLen + keyBytes.length);
+      System.arraycopy(keyBytes, 0, isinData, isinDataLen, keyBytes.length);
+      isinDataLen += keyBytes.length;
+      isinOffsets[slot + 1] = isinDataLen;
+      sigHashes[slot] = sigHash;
+
+      try {
+        LocalDate iss = BondValidator.parseFlexibleDate(raw.issueDate());
+        LocalDate mat = BondValidator.parseFlexibleDate(raw.maturityDate());
+        ValueParser.ParsedNumber face = ValueParser.parseNumber(raw.faceValue(), false);
+        ValueParser.ParsedNumber coup = ValueParser.parseNumber(raw.couponRate(), true);
+        int freq = Integer.parseInt(raw.frequency().trim());
+        Optional<DayCount> dc = DayCountRegistry.find(raw.dayCount());
+        if (face == null || coup == null || dc.isEmpty()) {
+          throw new IllegalArgumentException("unpackable");
+        }
+        issueEpochDays[slot] = (int) iss.toEpochDay();
+        maturityEpochDays[slot] = (int) mat.toEpochDay();
+        faceValues[slot] = face.value();
+        couponRates[slot] = coup.value();
+        frequencies[slot] = freq;
+        couponTypeIdx[slot] = internString(normUpper(raw.couponType()));
+        dayCountIdx[slot] = internString(dc.get().id().name());
+        rollIdx[slot] =
+            internString(
+                isBlankOrDash(raw.rollConvention())
+                    ? "MODIFIED_FOLLOWING"
+                    : normUpper(raw.rollConvention()));
+        calIdx[slot] = internString(raw.calendarId() == null ? "" : raw.calendarId().trim());
+        stubIdx[slot] =
+            internString(isBlankOrDash(raw.stubType()) ? "NONE" : normUpper(raw.stubType()));
+        currIdx[slot] =
+            internString(isBlankOrDash(raw.currency()) ? "INR" : normUpper(raw.currency()));
+        discIdx[slot] =
+            internString(raw.discountCurveId() == null ? "" : raw.discountCurveId().trim());
+        spreadIdx[slot] =
+            internString(raw.spreadCurveId() == null ? "" : raw.spreadCurveId().trim());
+        state[slot] = 0;
+      } catch (RuntimeException ex) {
+        state[slot] = FLAG_FALLBACK;
+        fallbackRaw.put(slot, raw);
+      }
+      return slot;
+    }
+
+    private boolean matchesEntry(int slot, RawBondInput raw, long sigHash) {
+      if (sigHashes[slot] != sigHash) {
+        return false;
+      }
+      if ((state[slot] & FLAG_FALLBACK) != 0) {
+        return termSheetSignature(fallbackRaw.get(slot)).equals(termSheetSignature(raw));
+      }
+      try {
+        LocalDate iss = BondValidator.parseFlexibleDate(raw.issueDate());
+        LocalDate mat = BondValidator.parseFlexibleDate(raw.maturityDate());
+        ValueParser.ParsedNumber face = ValueParser.parseNumber(raw.faceValue(), false);
+        ValueParser.ParsedNumber coup = ValueParser.parseNumber(raw.couponRate(), true);
+        int freq = Integer.parseInt(raw.frequency().trim());
+        Optional<DayCount> dc = DayCountRegistry.find(raw.dayCount());
+        if (face == null || coup == null || dc.isEmpty()) {
+          return false;
+        }
+        return issueEpochDays[slot] == (int) iss.toEpochDay()
+            && maturityEpochDays[slot] == (int) mat.toEpochDay()
+            && Double.compare(faceValues[slot], face.value()) == 0
+            && Double.compare(couponRates[slot], coup.value()) == 0
+            && frequencies[slot] == freq
+            && stringDict.get(dayCountIdx[slot]).equals(dc.get().id().name());
+      } catch (RuntimeException ex) {
+        return false;
+      }
+    }
+
+    private short internString(String value) {
+      String safe = value == null ? "" : value;
+      Integer existing = stringInternMap.get(safe);
+      if (existing != null) {
+        return existing.shortValue();
+      }
+      int idx = stringDict.size();
+      stringDict.add(safe);
+      if (idx < Short.MAX_VALUE) {
+        stringInternMap.put(safe, idx);
+      }
+      return (short) idx;
+    }
+
+    private static String nullIfEmpty(String s) {
+      return (s == null || s.isEmpty()) ? null : s;
+    }
+
+    private void growCapacity(int newCap) {
+      isinOffsets = Arrays.copyOf(isinOffsets, newCap + 1);
+      issueEpochDays = Arrays.copyOf(issueEpochDays, newCap);
+      maturityEpochDays = Arrays.copyOf(maturityEpochDays, newCap);
+      faceValues = Arrays.copyOf(faceValues, newCap);
+      couponRates = Arrays.copyOf(couponRates, newCap);
+      frequencies = Arrays.copyOf(frequencies, newCap);
+      sigHashes = Arrays.copyOf(sigHashes, newCap);
+      couponTypeIdx = Arrays.copyOf(couponTypeIdx, newCap);
+      dayCountIdx = Arrays.copyOf(dayCountIdx, newCap);
+      rollIdx = Arrays.copyOf(rollIdx, newCap);
+      calIdx = Arrays.copyOf(calIdx, newCap);
+      stubIdx = Arrays.copyOf(stubIdx, newCap);
+      currIdx = Arrays.copyOf(currIdx, newCap);
+      discIdx = Arrays.copyOf(discIdx, newCap);
+      spreadIdx = Arrays.copyOf(spreadIdx, newCap);
+      state = Arrays.copyOf(state, newCap);
+    }
+
+    private void ensureIsinCapacity(int needed) {
+      if (needed <= isinData.length) {
+        return;
+      }
+      int nextCap = isinData.length;
+      while (nextCap < needed) {
+        nextCap *= 2;
+      }
+      isinData = Arrays.copyOf(isinData, nextCap);
+    }
+
+    private void rehash(int newLen) {
+      int[] next = new int[newLen];
+      Arrays.fill(next, -1);
+      int mask = newLen - 1;
+      for (int slot = 0; slot < size; slot++) {
+        int off = isinOffsets[slot];
+        int len = isinOffsets[slot + 1] - off;
+        int pos = mixHashRange(isinData, off, len) & mask;
+        while (next[pos] != -1) {
+          pos = (pos + 1) & mask;
+        }
+        next[pos] = slot;
+      }
+      this.hashSlots = next;
+    }
+
+    private boolean equalsIsin(int slot, byte[] keyBytes) {
+      int off = isinOffsets[slot];
+      int len = isinOffsets[slot + 1] - off;
+      return Arrays.equals(isinData, off, off + len, keyBytes, 0, keyBytes.length);
+    }
+
+    private String readIsin(int slot) {
+      int off = isinOffsets[slot];
+      int len = isinOffsets[slot + 1] - off;
+      return new String(isinData, off, len, StandardCharsets.UTF_8);
+    }
+
+    private static int mixHash(byte[] b) {
+      return mixHashRange(b, 0, b.length);
+    }
+
+    private static int mixHashRange(byte[] b, int off, int len) {
+      int h = 0x811c9dc5;
+      for (int i = 0; i < len; i++) {
+        h ^= (b[off + i] & 0xff);
+        h *= 0x01000193;
+      }
+      h ^= (h >>> 16);
+      return h;
+    }
+
+    private static long fnv1a64(String s) {
+      long h = 0xcbf29ce484222325L;
+      for (int i = 0; i < s.length(); i++) {
+        h ^= s.charAt(i);
+        h *= 0x100000001b3L;
+      }
+      return h;
+    }
+  }
 }

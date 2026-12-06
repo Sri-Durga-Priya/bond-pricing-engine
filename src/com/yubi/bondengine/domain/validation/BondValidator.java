@@ -12,10 +12,7 @@ import com.yubi.bondengine.domain.model.QuoteType;
 import com.yubi.bondengine.domain.model.StubType;
 import com.yubi.bondengine.domain.validation.ValidationRule.ValidationState;
 import java.time.LocalDate;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
-import java.time.format.ResolverStyle;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -25,13 +22,6 @@ import java.util.Optional;
  * {@link Result.Valid} or {@link Result.Invalid}. Never throws.
  */
 public final class BondValidator {
-
-  private static final DateTimeFormatter DD_MMM_YYYY =
-      new DateTimeFormatterBuilder()
-          .parseCaseInsensitive()
-          .appendPattern("d-MMM-uuuu")
-          .toFormatter(Locale.ENGLISH)
-          .withResolverStyle(ResolverStyle.STRICT);
 
   private static final List<ValidationRule> DEFAULT_CHAIN =
       List.of(
@@ -92,20 +82,12 @@ public final class BondValidator {
     return raw == null ? "" : raw.trim().toUpperCase(Locale.ROOT);
   }
 
-  /** Parses ISO-8601 ({@code yyyy-MM-dd}) or exchange {@code dd-MMM-yyyy} dates strictly. */
+  /**
+   * Parses ISO-8601 ({@code yyyy-MM-dd}), {@code dd-MMM-yyyy}, {@code dd/MM/yyyy}, or {@code
+   * dd-MM-yyyy} dates strictly. Rejects ambiguous {@code dd/MM} vs {@code MM/dd} tokens explicitly.
+   */
   public static LocalDate parseFlexibleDate(String raw) {
-    if (raw == null) {
-      throw new DateTimeParseException("null date", "", 0);
-    }
-    String trimmed = raw.trim();
-    if (trimmed.isEmpty()) {
-      throw new DateTimeParseException("blank date", trimmed, 0);
-    }
-    try {
-      return LocalDate.parse(trimmed);
-    } catch (DateTimeParseException isoEx) {
-      return LocalDate.parse(trimmed, DD_MMM_YYYY);
-    }
+    return ValueParser.parseDate(raw, false);
   }
 
   /**
@@ -131,18 +113,19 @@ public final class BondValidator {
 
   private static PriceResult.Err checkRequiredFields(ValidationState s) {
     RawBondInput r = s.raw;
-    if (isBlank(r.isin())) return s.fail(ErrorCode.MISSING_FIELD, "missing isin");
-    if (isBlank(r.issueDate())) return s.fail(ErrorCode.MISSING_FIELD, "missing issueDate");
-    if (isBlank(r.maturityDate())) return s.fail(ErrorCode.MISSING_FIELD, "missing maturityDate");
-    if (isBlank(r.faceValue())) return s.fail(ErrorCode.MISSING_FIELD, "missing faceValue");
-    if (isBlank(r.couponType())) return s.fail(ErrorCode.MISSING_FIELD, "missing couponType");
-    if (isBlank(r.couponRate())) return s.fail(ErrorCode.MISSING_FIELD, "missing couponRate");
-    if (isBlank(r.frequency())) return s.fail(ErrorCode.MISSING_FIELD, "missing frequency");
-    if (isBlank(r.dayCount())) return s.fail(ErrorCode.MISSING_FIELD, "missing dayCount");
-    if (isBlank(r.calendarId())) return s.fail(ErrorCode.MISSING_FIELD, "missing calendarId");
-    if (isBlank(r.quoteType())) return s.fail(ErrorCode.MISSING_FIELD, "missing quoteType");
+    if (isBlankOrDash(r.isin())) return s.fail(ErrorCode.MISSING_FIELD, "missing isin");
+    if (isBlankOrDash(r.issueDate())) return s.fail(ErrorCode.MISSING_FIELD, "missing issueDate");
+    if (isBlankOrDash(r.maturityDate()))
+      return s.fail(ErrorCode.MISSING_FIELD, "missing maturityDate");
+    if (isBlankOrDash(r.faceValue())) return s.fail(ErrorCode.MISSING_FIELD, "missing faceValue");
+    if (isBlankOrDash(r.couponType())) return s.fail(ErrorCode.MISSING_FIELD, "missing couponType");
+    if (isBlankOrDash(r.couponRate())) return s.fail(ErrorCode.MISSING_FIELD, "missing couponRate");
+    if (isBlankOrDash(r.frequency())) return s.fail(ErrorCode.MISSING_FIELD, "missing frequency");
+    if (isBlankOrDash(r.dayCount())) return s.fail(ErrorCode.MISSING_FIELD, "missing dayCount");
+    if (isBlankOrDash(r.calendarId())) return s.fail(ErrorCode.MISSING_FIELD, "missing calendarId");
+    if (isBlankOrDash(r.quoteType())) return s.fail(ErrorCode.MISSING_FIELD, "missing quoteType");
     boolean isCurveQuote = "CURVE".equalsIgnoreCase(r.quoteType().trim());
-    if (isCurveQuote && isBlank(r.discountCurveId())) {
+    if (isCurveQuote && isBlankOrDash(r.discountCurveId())) {
       return s.fail(ErrorCode.INVALID_CURVE, "CURVE quote requires discountCurveId");
     }
     if (!isCurveQuote && isBlankOrDash(r.quoteValue())) {
@@ -155,12 +138,12 @@ public final class BondValidator {
     try {
       s.issueDate = parseFlexibleDate(s.raw.issueDate());
     } catch (DateTimeParseException ex) {
-      return s.fail(ErrorCode.BAD_DATE, "invalid issueDate: " + s.raw.issueDate());
+      return s.fail(ErrorCode.BAD_DATE, ex.getMessage());
     }
     try {
       s.maturityDate = parseFlexibleDate(s.raw.maturityDate());
     } catch (DateTimeParseException ex) {
-      return s.fail(ErrorCode.BAD_DATE, "invalid maturityDate: " + s.raw.maturityDate());
+      return s.fail(ErrorCode.BAD_DATE, ex.getMessage());
     }
     return null;
   }
@@ -169,31 +152,37 @@ public final class BondValidator {
     if (s.settlementLag < 0) {
       return s.fail(ErrorCode.BAD_NUMBER, "negative settlementLag: " + s.settlementLag);
     }
-    Double face = parseFiniteDouble(s.raw.faceValue());
+    Double face = parseFiniteDouble(s.raw.faceValue(), false);
     if (face == null)
-      return s.fail(ErrorCode.BAD_NUMBER, "invalid faceValue: " + s.raw.faceValue());
+      return s.fail(
+          ErrorCode.BAD_NUMBER, "invalid faceValue: " + ValueParser.snippet(s.raw.faceValue()));
     if (face <= 0.0) return s.fail(ErrorCode.NEGATIVE_FACE, "faceValue must be positive");
     s.faceValue = face;
 
-    Double coupon = parseFiniteDouble(s.raw.couponRate());
+    Double coupon = parseFiniteDouble(s.raw.couponRate(), true);
     if (coupon == null)
-      return s.fail(ErrorCode.BAD_NUMBER, "invalid couponRate: " + s.raw.couponRate());
+      return s.fail(
+          ErrorCode.BAD_NUMBER, "invalid couponRate: " + ValueParser.snippet(s.raw.couponRate()));
     if (coupon < 0.0) return s.fail(ErrorCode.NEGATIVE_COUPON, "couponRate < 0");
     s.couponRate = coupon;
 
-    if ("CURVE".equalsIgnoreCase(s.raw.quoteType().trim()) && isBlank(s.raw.quoteValue())) {
+    String qtTrim = s.raw.quoteType().trim();
+    if ("CURVE".equalsIgnoreCase(qtTrim) && isBlankOrDash(s.raw.quoteValue())) {
       s.quoteValue = 0.0;
     } else {
-      Double quote = parseFiniteDouble(s.raw.quoteValue());
+      boolean allowQuotePct = "YIELD".equalsIgnoreCase(qtTrim);
+      Double quote = parseFiniteDouble(s.raw.quoteValue(), allowQuotePct);
       if (quote == null)
-        return s.fail(ErrorCode.BAD_NUMBER, "invalid quoteValue: " + s.raw.quoteValue());
+        return s.fail(
+            ErrorCode.BAD_NUMBER, "invalid quoteValue: " + ValueParser.snippet(s.raw.quoteValue()));
       s.quoteValue = quote;
     }
 
     try {
       s.frequency = Integer.parseInt(s.raw.frequency().trim());
     } catch (NumberFormatException ex) {
-      return s.fail(ErrorCode.BAD_NUMBER, "invalid frequency: " + s.raw.frequency());
+      return s.fail(
+          ErrorCode.BAD_NUMBER, "invalid frequency: " + ValueParser.snippet(s.raw.frequency()));
     }
     return null;
   }
@@ -277,17 +266,25 @@ public final class BondValidator {
     return frequency == 1 || frequency == 2 || frequency == 4 || frequency == 12;
   }
 
-  private static Double parseFiniteDouble(String raw) {
-    try {
-      double val = Double.parseDouble(raw.trim());
-      return Double.isFinite(val) ? val : null;
-    } catch (NumberFormatException ex) {
+  private static Double parseFiniteDouble(String raw, boolean allowPercent) {
+    if (raw == null) {
       return null;
     }
+    String s = raw.trim();
+    if (s.indexOf(',') < 0 && !s.endsWith("%")) {
+      try {
+        double val = Double.parseDouble(s);
+        return Double.isFinite(val) ? val : null;
+      } catch (NumberFormatException ex) {
+        return null;
+      }
+    }
+    ValueParser.ParsedNumber parsed = ValueParser.parseNumber(s, allowPercent);
+    return parsed == null ? null : parsed.value();
   }
 
   private static <E extends Enum<E>> E parseEnum(Class<E> type, String raw) {
-    if (isBlank(raw)) {
+    if (isBlankOrDash(raw)) {
       return null;
     }
     try {
@@ -298,18 +295,14 @@ public final class BondValidator {
   }
 
   private static boolean isBlank(String s) {
-    return s == null || s.trim().isEmpty();
+    return ValueParser.isMissingToken(s);
   }
 
   private static boolean isBlankOrDash(String s) {
-    if (s == null) {
-      return true;
-    }
-    String trimmed = s.trim();
-    return trimmed.isEmpty() || "-".equals(trimmed);
+    return ValueParser.isMissingToken(s);
   }
 
   private static String blankToNull(String s) {
-    return isBlank(s) ? null : s.trim();
+    return isBlankOrDash(s) ? null : s.trim();
   }
 }

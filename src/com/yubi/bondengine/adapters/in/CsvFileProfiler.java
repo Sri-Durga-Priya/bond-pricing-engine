@@ -1,19 +1,18 @@
 package com.yubi.bondengine.adapters.in;
 
 import com.yubi.bondengine.adapters.out.csv.ColumnMapper;
+import com.yubi.bondengine.adapters.out.csv.CsvSupport;
+import com.yubi.bondengine.adapters.out.csv.CsvSupport.PreparedCsv;
 import java.io.IOException;
 import java.io.Reader;
-import java.io.StringReader;
 import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
-import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
 
@@ -39,16 +38,6 @@ public final class CsvFileProfiler {
       List<String> normalizedHeaders,
       String summaryMessage) {}
 
-  private static final CSVFormat FORMAT =
-      CSVFormat.DEFAULT
-          .builder()
-          .setHeader()
-          .setSkipHeaderRecord(true)
-          .setIgnoreEmptyLines(true)
-          .setIgnoreSurroundingSpaces(true)
-          .setTrim(true)
-          .get();
-
   private final ColumnMapper columnMapper;
 
   public CsvFileProfiler() {
@@ -61,14 +50,16 @@ public final class CsvFileProfiler {
 
   /** Profiles a CSV file on disk in bounded memory by streaming rows. */
   public FileProfile profile(Path csvPath) throws IOException {
-    try (Reader reader = Files.newBufferedReader(csvPath, StandardCharsets.UTF_8)) {
-      return profile(reader);
+    try (PreparedCsv prepared = CsvSupport.open(csvPath)) {
+      return profilePrepared(prepared);
+    } catch (IllegalArgumentException | IllegalStateException ex) {
+      return new FileProfile(FileKind.UNKNOWN, 0L, List.of(), List.of(), ex.getMessage());
     }
   }
 
   /** Profiles an in-memory CSV payload. */
   public FileProfile profileString(String csvContent) throws IOException {
-    if (csvContent == null || csvContent.isBlank()) {
+    if (csvContent == null || CsvSupport.stripBom(csvContent).isBlank()) {
       return new FileProfile(
           FileKind.UNKNOWN,
           0L,
@@ -76,14 +67,24 @@ public final class CsvFileProfiler {
           List.of(),
           "Unknown CSV file format with 0 rows; file is empty or missing headers.");
     }
-    try (Reader reader = new StringReader(csvContent)) {
-      return profile(reader);
+    try (PreparedCsv prepared = CsvSupport.openString(csvContent)) {
+      return profilePrepared(prepared);
+    } catch (IllegalArgumentException | IllegalStateException ex) {
+      return new FileProfile(FileKind.UNKNOWN, 0L, List.of(), List.of(), ex.getMessage());
     }
   }
 
   /** Profiles any CSV {@link Reader} by classifying headers and streaming row count. */
   public FileProfile profile(Reader reader) throws IOException {
-    try (CSVParser parser = FORMAT.parse(reader)) {
+    try (PreparedCsv prepared = CsvSupport.open(reader)) {
+      return profilePrepared(prepared);
+    } catch (IllegalArgumentException | IllegalStateException ex) {
+      return new FileProfile(FileKind.UNKNOWN, 0L, List.of(), List.of(), ex.getMessage());
+    }
+  }
+
+  private FileProfile profilePrepared(PreparedCsv prepared) throws IOException {
+    try (CSVParser parser = prepared.format().parse(prepared.reader())) {
       List<String> rawHeaders = parser.getHeaderNames();
       if (rawHeaders == null || rawHeaders.isEmpty()) {
         return new FileProfile(
@@ -92,6 +93,12 @@ public final class CsvFileProfiler {
             List.of(),
             List.of(),
             "Unknown CSV file format with 0 rows; missing header row.");
+      }
+
+      Optional<String> headerError = CsvSupport.validateHeaders(rawHeaders);
+      if (headerError.isPresent()) {
+        return new FileProfile(
+            FileKind.UNKNOWN, 0L, List.copyOf(rawHeaders), List.of(), headerError.get());
       }
 
       List<String> normalized = new ArrayList<>(rawHeaders.size());
@@ -107,8 +114,9 @@ public final class CsvFileProfiler {
       long rows = 0L;
       Iterator<CSVRecord> it = parser.iterator();
       while (it.hasNext()) {
-        it.next();
-        rows++;
+        if (!CsvSupport.isEffectivelyBlankRecord(it.next())) {
+          rows++;
+        }
       }
 
       FileKind kind = classify(canonicals);

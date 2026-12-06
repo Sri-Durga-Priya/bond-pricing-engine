@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yubi.bondengine.adapters.in.CsvFileProfiler.FileKind;
 import com.yubi.bondengine.adapters.in.CsvFileProfiler.FileProfile;
 import com.yubi.bondengine.adapters.out.csv.ColumnMapper;
+import com.yubi.bondengine.adapters.out.csv.CsvSupport;
 import com.yubi.bondengine.domain.model.ErrorCode;
 import com.yubi.bondengine.domain.model.ValidationError;
 import java.io.IOException;
@@ -14,6 +15,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -62,7 +64,8 @@ public final class InputFormatDetector {
 
   /** Detects the format, record count, and discovered fields/paths of raw {@code content}. */
   public DetectionResult detect(String content) throws IOException {
-    if (content == null || content.isBlank()) {
+    String clean = CsvSupport.stripBom(content);
+    if (clean == null || clean.isBlank()) {
       String msg = "Input payload is empty.";
       return new DetectionResult(
           DetectedFormat.UNKNOWN,
@@ -75,7 +78,7 @@ public final class InputFormatDetector {
           msg);
     }
 
-    String trimmed = content.trim();
+    String trimmed = clean.trim();
     if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
       return detectJson(trimmed);
     }
@@ -91,7 +94,7 @@ public final class InputFormatDetector {
           new ValidationError(null, "input", ErrorCode.UNSUPPORTED_FORMAT, msg),
           msg);
     }
-    return detectCsv(content);
+    return detectCsv(clean);
   }
 
   private DetectionResult detectJson(String trimmedJson) {
@@ -202,17 +205,23 @@ public final class InputFormatDetector {
               true,
               null,
               profile.summaryMessage());
-      case UNKNOWN ->
-          new DetectionResult(
-              DetectedFormat.UNKNOWN,
-              FileKind.UNKNOWN,
-              profile.dataRows(),
-              profile.rawHeaders(),
-              List.copyOf(recognized),
-              !profile.rawHeaders().isEmpty(),
-              new ValidationError(
-                  null, "csv", ErrorCode.UNSUPPORTED_FORMAT, profile.summaryMessage()),
-              profile.summaryMessage());
+      case UNKNOWN -> {
+        Optional<String> headerErr =
+            profile.rawHeaders().isEmpty()
+                ? Optional.empty()
+                : CsvSupport.validateHeaders(profile.rawHeaders());
+        boolean syntaxValid = !profile.rawHeaders().isEmpty() && headerErr.isEmpty();
+        String msg = headerErr.orElse(profile.summaryMessage());
+        yield new DetectionResult(
+            DetectedFormat.UNKNOWN,
+            FileKind.UNKNOWN,
+            profile.dataRows(),
+            profile.rawHeaders(),
+            List.copyOf(recognized),
+            syntaxValid,
+            new ValidationError(null, "csv", ErrorCode.UNSUPPORTED_FORMAT, msg),
+            msg);
+      }
     };
   }
 

@@ -1,13 +1,13 @@
 package com.yubi.bondengine.adapters.out.csv;
 
+import com.yubi.bondengine.adapters.out.csv.CsvSupport.PreparedCsv;
 import com.yubi.bondengine.domain.validation.RawBondInput;
 import java.io.IOException;
 import java.io.Reader;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Iterator;
-import org.apache.commons.csv.CSVFormat;
+import java.util.List;
+import java.util.Optional;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
 
@@ -18,16 +18,6 @@ import org.apache.commons.csv.CSVRecord;
  * bounded memory without materializing the entire file in RAM.
  */
 public final class CsvBatchReader {
-
-  private static final CSVFormat FORMAT =
-      CSVFormat.DEFAULT
-          .builder()
-          .setHeader()
-          .setSkipHeaderRecord(true)
-          .setIgnoreEmptyLines(true)
-          .setIgnoreSurroundingSpaces(true)
-          .setTrim(true)
-          .get();
 
   private final ColumnMapper columnMapper;
 
@@ -47,25 +37,41 @@ public final class CsvBatchReader {
 
   /** Streams {@code csvPath} in chunks of {@code chunkSize} rows to {@code consumer}. */
   public void streamChunks(Path csvPath, int chunkSize, ChunkConsumer consumer) throws IOException {
-    try (Reader reader = Files.newBufferedReader(csvPath, StandardCharsets.UTF_8)) {
-      streamChunks(reader, chunkSize, consumer);
+    try (PreparedCsv prepared = CsvSupport.open(csvPath)) {
+      streamPrepared(prepared, chunkSize, consumer);
     }
   }
 
   /** Streams {@code reader} in chunks of {@code chunkSize} rows to {@code consumer}. */
   public void streamChunks(Reader reader, int chunkSize, ChunkConsumer consumer)
       throws IOException {
+    try (PreparedCsv prepared = CsvSupport.open(reader)) {
+      streamPrepared(prepared, chunkSize, consumer);
+    }
+  }
+
+  private void streamPrepared(PreparedCsv prepared, int chunkSize, ChunkConsumer consumer)
+      throws IOException {
     int effectiveChunkSize = StrictMath.max(1, chunkSize);
     RawBondInput[] buffer = new RawBondInput[effectiveChunkSize];
 
-    try (CSVParser parser = FORMAT.parse(reader)) {
-      int[] indices = columnMapper.resolveHeaderIndices(parser.getHeaderNames());
+    try (CSVParser parser = prepared.format().parse(prepared.reader())) {
+      List<String> headers = parser.getHeaderNames();
+      Optional<String> headerErr = CsvSupport.validateHeaders(headers);
+      if (headerErr.isPresent()) {
+        throw new IllegalArgumentException(headerErr.get());
+      }
+      int[] indices = columnMapper.resolveHeaderIndices(headers);
       Iterator<CSVRecord> it = parser.iterator();
       long rowOffset = 0L;
       int count = 0;
 
       while (it.hasNext()) {
-        buffer[count++] = ColumnMapper.mapRecord(it.next(), indices);
+        CSVRecord rec = it.next();
+        if (CsvSupport.isEffectivelyBlankRecord(rec)) {
+          continue;
+        }
+        buffer[count++] = ColumnMapper.mapRecord(rec, indices);
         if (count == effectiveChunkSize) {
           consumer.accept(buffer, count, rowOffset);
           rowOffset += count;

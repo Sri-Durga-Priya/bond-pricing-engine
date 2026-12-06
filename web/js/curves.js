@@ -15,8 +15,8 @@ async function initCurves() {
     `<option value="">None (Risk-Free G-Sec)</option>` +
     curveData.spreadCurves.map((c) => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.id)}</option>`).join("");
 
-  ycSelect.addEventListener("change", updateView);
-  scSelect.addEventListener("change", updateView);
+  ycSelect.addEventListener("change", () => updateView().catch((err) => showBanner(statusEl, "err", err.message)));
+  scSelect.addEventListener("change", () => updateView().catch((err) => showBanner(statusEl, "err", err.message)));
   await updateView();
 }
 

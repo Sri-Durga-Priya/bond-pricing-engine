@@ -19,14 +19,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.apache.commons.csv.CSVRecord;
 
-/**
- * Adapter mapping arbitrary CSV header column names and JSON field paths to canonical fields.
- *
- * <p>Adapter pattern: loads normalized header aliases, ambiguous-alias rules, and percentage-unit
- * headers strictly from the packaged {@code column_aliases.json} classpath resource (failing fast
- * with no silent defaults if missing or malformed) and resolves headers into O(1) index arrays once
- * per CSV file.
- */
+/** Maps CSV headers and JSON field paths to canonical bond fields using column_aliases.json. */
 public final class ColumnMapper {
 
   public static final String ALIAS_RESOURCE_NAME = "column_aliases.json";

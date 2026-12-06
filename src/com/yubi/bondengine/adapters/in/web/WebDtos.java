@@ -198,7 +198,15 @@ public final class WebDtos {
       double[] gridValues) {}
 
   public record CurvesResponse(
-      List<CurveSummaryDto> yieldCurves, List<CurveSummaryDto> spreadCurves) {}
+      String status,
+      List<ApiErrorDetail> errors,
+      List<CurveSummaryDto> yieldCurves,
+      List<CurveSummaryDto> spreadCurves) {
+
+    public CurvesResponse(List<CurveSummaryDto> yieldCurves, List<CurveSummaryDto> spreadCurves) {
+      this("OK", List.of(), yieldCurves, spreadCurves);
+    }
+  }
 
   public record OrderBookRequest(String isin, List<OrderLevel> bids, List<OrderLevel> asks) {}
 
@@ -250,12 +258,33 @@ public final class WebDtos {
   }
 
   public record ProofResponse(
+      String status,
+      List<ApiErrorDetail> errors,
       String engineVersion,
       String javaVersion,
       Set<Integer> coveredHolidayYears,
       RunManifest sampleManifest,
       String benchmarkReport,
-      Map<String, String> pinnedVersions) {}
+      Map<String, String> pinnedVersions) {
+
+    public ProofResponse(
+        String engineVersion,
+        String javaVersion,
+        Set<Integer> coveredHolidayYears,
+        RunManifest sampleManifest,
+        String benchmarkReport,
+        Map<String, String> pinnedVersions) {
+      this(
+          "OK",
+          List.of(),
+          engineVersion,
+          javaVersion,
+          coveredHolidayYears,
+          sampleManifest,
+          benchmarkReport,
+          pinnedVersions);
+    }
+  }
 
   public record FlexibleImportRequest(
       String content,

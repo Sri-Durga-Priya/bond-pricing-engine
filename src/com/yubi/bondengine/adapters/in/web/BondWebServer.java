@@ -237,34 +237,32 @@ public final class BondWebServer implements AutoCloseable {
                 ErrorCode.INTERNAL_ERROR.name(),
                 safeMessage(ex, "Unexpected server error")));
 
-    app.error(
-        404,
-        ctx ->
-            ensureJsonErrorEnvelope(
-                ctx,
-                404,
-                "HTTP_404",
-                "Endpoint " + ctx.method() + " " + ctx.path() + " not found"));
-    app.error(
-        405,
-        ctx ->
-            ensureJsonErrorEnvelope(
-                ctx, 405, "HTTP_405", "Method " + ctx.method() + " not allowed for " + ctx.path()));
-    app.error(
-        413,
-        ctx ->
-            ensureJsonErrorEnvelope(
-                ctx,
-                413,
-                "PAYLOAD_TOO_LARGE",
-                "Request body exceeds maximum allowed size ("
-                    + maxRequestSizeBytes
-                    + " bytes). Use the CLI for larger files."));
-    app.error(
-        500,
-        ctx ->
-            ensureJsonErrorEnvelope(
-                ctx, 500, ErrorCode.INTERNAL_ERROR.name(), "Unexpected internal server error"));
+    int[] httpErrorCodes = {
+      400, 401, 403, 404, 405, 406, 408, 409, 411, 413, 414, 415, 422, 429, 500, 501, 502, 503, 504
+    };
+    for (int statusCode : httpErrorCodes) {
+      app.error(
+          statusCode,
+          ctx ->
+              ensureJsonErrorEnvelope(
+                  ctx,
+                  statusCode,
+                  codeForHttpStatus(statusCode),
+                  defaultMessageForHttpStatus(ctx, statusCode)));
+    }
+  }
+
+  private String defaultMessageForHttpStatus(Context ctx, int statusCode) {
+    return switch (statusCode) {
+      case 404 -> "Endpoint " + ctx.method() + " " + ctx.path() + " not found";
+      case 405 -> "Method " + ctx.method() + " not allowed for " + ctx.path();
+      case 413 ->
+          "Request body exceeds maximum allowed size ("
+              + maxRequestSizeBytes
+              + " bytes). Use the CLI for larger files.";
+      case 500 -> "Unexpected internal server error";
+      default -> "Request failed with HTTP " + statusCode;
+    };
   }
 
   private static void ensureJsonErrorEnvelope(
@@ -319,6 +317,8 @@ public final class BondWebServer implements AutoCloseable {
                 Map.of(
                     "status",
                     "ok",
+                    "errors",
+                    List.of(),
                     "engineVersion",
                     BatchJobService.ENGINE_VERSION,
                     "javaVersion",
@@ -424,6 +424,16 @@ public final class BondWebServer implements AutoCloseable {
     FileProfileDto profileDto = toProfileDto(profile);
     if (profile.kind() != FileKind.BOND_MASTER) {
       ctx.json(new BatchResponse(profileDto, null, List.of(), ""));
+      return;
+    }
+    if (profile.dataRows() == 0L) {
+      writeErrorEnvelope(
+          ctx,
+          400,
+          null,
+          "csv",
+          ErrorCode.MISSING_FIELD.name(),
+          "0 rows read from input: file contains headers only or zero data records.");
       return;
     }
     LocalDate valDate =
@@ -601,6 +611,16 @@ public final class BondWebServer implements AutoCloseable {
               List.of(),
               List.of(),
               ""));
+      return;
+    }
+    if (masterProfile.dataRows() == 0L || tradeProfile.dataRows() == 0L) {
+      writeErrorEnvelope(
+          ctx,
+          400,
+          null,
+          masterProfile.dataRows() == 0L ? "masterCsv" : "tradeCsv",
+          ErrorCode.MISSING_FIELD.name(),
+          "0 rows read from input: file contains headers only or zero data records.");
       return;
     }
     LocalDate valDate =

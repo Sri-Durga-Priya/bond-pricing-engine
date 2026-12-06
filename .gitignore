@@ -8,3 +8,4 @@ Thumbs.db
 benchmarks/results/
 data/generated/
 data/saved_mappings.json
+.jqwik-database

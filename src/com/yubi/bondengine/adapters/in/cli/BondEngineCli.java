@@ -172,6 +172,11 @@ public final class BondEngineCli implements Callable<Integer> {
         System.err.println(inputProfile.summaryMessage());
         return 2;
       }
+      if (inputProfile.dataRows() == 0L) {
+        System.err.println(
+            "0 rows read from input: file contains headers only or zero data records.");
+        return 2;
+      }
 
       CsvHolidayCalendarLoader loader = new CsvHolidayCalendarLoader();
       HolidayCalendar calendar = loader.load(calendarId, calendarCsv);
@@ -198,6 +203,11 @@ public final class BondEngineCli implements Callable<Integer> {
         if (tradeProfile.kind() != FileKind.TRADE_REPORT
             && tradeProfile.kind() != FileKind.MARKET_QUOTES) {
           System.err.println(tradeProfile.summaryMessage());
+          return 2;
+        }
+        if (tradeProfile.dataRows() == 0L) {
+          System.err.println(
+              "0 rows read from trade/quote input: file contains headers only or zero data records.");
           return 2;
         }
         JoinedBatchService joinService = new JoinedBatchService(pricingService, calendar);

@@ -11,6 +11,7 @@ import com.yubi.bondengine.domain.model.ErrorCode;
 import com.yubi.bondengine.domain.model.ValidationError;
 import com.yubi.bondengine.domain.validation.ImportValidator;
 import com.yubi.bondengine.domain.validation.IsinValidator;
+import com.yubi.bondengine.domain.validation.ValueParser;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,16 +20,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
-/**
- * Resolves input CSV headers or nested JSON paths into canonical fields using four deterministic
- * layers in order: (1) exact alias match, (2) fuzzy header token overlap, (3) content inference on
- * sample values, and (4) saved mappings keyed by normalized-header fingerprint.
- *
- * <p>Never picks silently on ambiguity ({@link ErrorCode#AMBIGUOUS_MAPPING}), never fabricates or
- * auto-infers {@code issue_date}, {@code frequency}, {@code day_count}, or {@code settlementLag},
- * and flags unit ambiguity on rate/yield columns lacking an explicit '%'/'decimal' header cue when
- * values suggest percentage units.
- */
+/** Resolves input headers into canonical bond fields across exact, fuzzy, content, and saved layers. */
 public final class AliasMappingResolver {
 
   public static final String TARGET_IGNORE = "IGNORE";
@@ -681,26 +673,28 @@ public final class AliasMappingResolver {
     int numericCount = 0;
     int decimalScaleCount = 0;
     int percentScaleCount = 0;
+    int explicitPctSuffixCount = 0;
     for (String v : samples) {
-      if (v == null || v.isBlank() || "-".equals(v.trim())) {
+      if (ValueParser.isMissingToken(v)) {
         continue;
       }
-      try {
-        double d = Double.parseDouble(v.trim());
-        if (!Double.isFinite(d) || d <= 0.0) {
-          continue;
-        }
-        numericCount++;
-        if (d <= 1.0) {
-          decimalScaleCount++;
-        } else if (d <= 100.0) {
-          percentScaleCount++;
-        }
-      } catch (NumberFormatException ignored) {
-        // Row-level number errors are handled by ImportValidator.
+      ValueParser.ParsedNumber parsed = ValueParser.parseNumber(v, true);
+      if (parsed == null || parsed.value() <= 0.0) {
+        continue;
+      }
+      numericCount++;
+      if (parsed.hasPercentSuffix()) {
+        explicitPctSuffixCount++;
+        continue;
+      }
+      double d = parsed.value();
+      if (d <= 1.0) {
+        decimalScaleCount++;
+      } else if (d <= 100.0) {
+        percentScaleCount++;
       }
     }
-    if (numericCount == 0) {
+    if (numericCount == 0 || (percentScaleCount == 0 && explicitPctSuffixCount > 0)) {
       return new UnitCheck(false, "");
     }
     if (percentScaleCount > 0) {
@@ -740,7 +734,7 @@ public final class AliasMappingResolver {
     int percentLike = 0;
 
     for (String raw : samples) {
-      if (raw == null || raw.isBlank() || "-".equals(raw.trim())) {
+      if (ValueParser.isMissingToken(raw)) {
         continue;
       }
       String trimmed = raw.trim();
@@ -782,13 +776,12 @@ public final class AliasMappingResolver {
       if (KNOWN_CURRENCIES.contains(upper)) {
         currencyMatch++;
       }
-      try {
-        double d = Double.parseDouble(trimmed);
+      ValueParser.ParsedNumber parsed = ValueParser.parseNumber(trimmed, true);
+      if (parsed != null && !parsed.hasPercentSuffix()) {
+        double d = parsed.value();
         if (Double.isFinite(d) && d > 0.0 && d <= 100.0) {
           percentLike++;
         }
-      } catch (NumberFormatException ignored) {
-        // Not numeric.
       }
     }
 

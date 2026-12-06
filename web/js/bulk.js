@@ -141,11 +141,18 @@ loadSampleBtn.addEventListener("click", async () => {
 });
 
 function splitHeaderSet(rawText) {
-  const firstLine = (rawText || "").trim().split(/\r?\n/, 1)[0];
+  const clean = (rawText || "").replace(/^\uFEFF/, "").trim();
+  const firstLine = clean.split(/\r?\n/, 1)[0];
   if (!firstLine || firstLine.startsWith("{") || firstLine.startsWith("[")) {
     return new Set();
   }
-  return new Set(firstLine.split(",").map((h) => h.trim().replace(/^"|"$/g, "")));
+  let delim = ",";
+  if (!firstLine.includes(",") && firstLine.includes("\t")) {
+    delim = "\t";
+  } else if (!firstLine.includes(",") && firstLine.includes(";")) {
+    delim = ";";
+  }
+  return new Set(firstLine.split(delim).map((h) => h.trim().replace(/^"|"$/g, "")));
 }
 
 function collectEditedOverrides() {

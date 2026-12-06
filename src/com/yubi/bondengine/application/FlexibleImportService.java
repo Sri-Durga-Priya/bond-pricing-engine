@@ -10,6 +10,8 @@ import com.yubi.bondengine.adapters.out.csv.AliasMappingResolver.FieldMappingDet
 import com.yubi.bondengine.adapters.out.csv.AliasMappingResolver.MappingResolution;
 import com.yubi.bondengine.adapters.out.csv.ColumnMapper;
 import com.yubi.bondengine.adapters.out.csv.ColumnMapper.QuoteUnit;
+import com.yubi.bondengine.adapters.out.csv.CsvSupport;
+import com.yubi.bondengine.adapters.out.csv.CsvSupport.PreparedCsv;
 import com.yubi.bondengine.adapters.out.csv.OutputRounding;
 import com.yubi.bondengine.adapters.out.json.RunManifest;
 import com.yubi.bondengine.adapters.out.json.RunManifestWriter;
@@ -32,8 +34,8 @@ import com.yubi.bondengine.domain.validation.ImportValidator.RawMasterFields;
 import com.yubi.bondengine.domain.validation.ImportValidator.RawObservationFields;
 import com.yubi.bondengine.domain.validation.IsinValidator;
 import com.yubi.bondengine.domain.validation.RawBondInput;
+import com.yubi.bondengine.domain.validation.ValueParser;
 import java.io.IOException;
-import java.io.StringReader;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -52,9 +54,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
-import org.apache.commons.csv.CSVFormat;
 import org.apache.commons.csv.CSVParser;
 import org.apache.commons.csv.CSVRecord;
 
@@ -69,15 +71,6 @@ import org.apache.commons.csv.CSVRecord;
 public final class FlexibleImportService {
 
   private static final ObjectMapper JSON = new ObjectMapper();
-  private static final CSVFormat CSV_FORMAT =
-      CSVFormat.DEFAULT
-          .builder()
-          .setHeader()
-          .setSkipHeaderRecord(true)
-          .setIgnoreEmptyLines(true)
-          .setIgnoreSurroundingSpaces(true)
-          .setTrim(true)
-          .get();
 
   private static final List<String> REQUIRED_TERM_TARGETS =
       List.of(
@@ -421,6 +414,9 @@ public final class FlexibleImportService {
           0);
     }
 
+    QuoteChoice quoteChoice =
+        config.quoteChoice() != null ? config.quoteChoice() : QuoteChoice.WEIGHTED_AVERAGE_YIELD;
+
     if (!hasSeparateObs && primaryDetection.format() == DetectedFormat.TRADE_SHEET_CSV) {
       List<String> missingTerms = computeMissingTermFields(primaryMapping.targetToSource());
       String notPriceableMsg =
@@ -428,16 +424,27 @@ public final class FlexibleImportService {
               + primaryDetection.summaryMessage()
               + " Missing bond terms: "
               + String.join(", ", missingTerms);
-      ValidationError err =
+      ValidationError schemaErr =
           new ValidationError(null, "input", ErrorCode.NO_BOND_MASTER, notPriceableMsg);
+      ImportResult rowEvaluated =
+          normalizeSingleSource(
+              primaryDetection.format().name(),
+              primaryData,
+              primaryMapping,
+              config.valuationDate(),
+              config.overrideValuationDate(),
+              config.settlementLag(),
+              quoteChoice);
+      List<CanonicalBond> forcedIneligible =
+          forceIneligibleWithSchemaError(rowEvaluated, List.of(schemaErr));
       ImportResult res =
           new ImportResult(
               primaryDetection.format().name(),
               primaryMapping.sourceToTarget(),
               primaryMapping.confirmedMappings(),
-              List.of(err),
+              List.of(schemaErr),
               List.of(),
-              List.of(),
+              forcedIneligible,
               List.of(),
               List.of());
       return new ImportOutcome(
@@ -454,7 +461,7 @@ public final class FlexibleImportService {
           primaryMapping.headerFingerprint(),
           primaryMapping.usedSavedMappings(),
           primaryMapping.details(),
-          Map.of(),
+          groupIneligibleReasons(forcedIneligible),
           primaryRowsRead);
     }
 
@@ -462,9 +469,6 @@ public final class FlexibleImportService {
         primaryDetection.format() == DetectedFormat.UNKNOWN
             ? DetectedFormat.GENERIC_CSV.name()
             : primaryDetection.format().name();
-
-    QuoteChoice quoteChoice =
-        config.quoteChoice() != null ? config.quoteChoice() : QuoteChoice.WEIGHTED_AVERAGE_YIELD;
 
     if (!hasSeparateObs
         && (primaryMapping.hasErrors() || hasNoContractTerms(primaryMapping.targetToSource()))) {
@@ -628,6 +632,38 @@ public final class FlexibleImportService {
                   ? DetectedFormat.GENERIC_CSV
                   : obsDetection.format(),
               config.observationsContent());
+      if (obsData.records().isEmpty()) {
+        String zeroObsMsg =
+            "0 rows read from observations input: file contains headers only or zero data records.";
+        ValidationError zeroObsErr =
+            new ValidationError(null, "observations", ErrorCode.MISSING_FIELD, zeroObsMsg);
+        ImportResult zeroRes =
+            new ImportResult(
+                obsDetection.format().name(),
+                primaryMapping.sourceToTarget(),
+                primaryMapping.confirmedMappings(),
+                List.of(zeroObsErr),
+                List.of(),
+                List.of(),
+                List.of(),
+                List.of());
+        return new ImportOutcome(
+            "ERR",
+            config.settlementLag(),
+            zeroRes,
+            List.of(),
+            new PriceDiffSummary(0, 0, 0),
+            null,
+            "",
+            zeroObsMsg,
+            false,
+            missingTermFields,
+            combinedFingerprint,
+            usedSavedMappings,
+            allMappingDetails,
+            Map.of(),
+            0);
+      }
       Map<String, List<String>> obsSamples = sampleValuesBySource(obsData, 100);
       Map<String, String> obsConfirms =
           config.observationConfirmMappings() != null
@@ -769,13 +805,17 @@ public final class FlexibleImportService {
     List<CanonicalBond> ineligible = new ArrayList<>();
     Map<String, String> masterSignaturesByIsin = new HashMap<>();
     Set<String> conflictingIsins = new HashSet<>();
+    List<MasterValidationResult> masterResults = new ArrayList<>(data.records().size());
+    List<String> rowIsins = new ArrayList<>(data.records().size());
 
+    // Pass 1: validate master terms and detect all ISINs with conflicting duplicates across rows.
     for (ExtractedRecord rec : data.records()) {
       RawMasterFields rawMaster = toRawMasterFields(rec.values(), mapping);
       MasterValidationResult masterRes =
           importValidator.validateMaster(rec.row(), rawMaster, calendar);
-
+      masterResults.add(masterRes);
       String normIsin = IsinValidator.normalize(rawMaster.isin());
+      rowIsins.add(normIsin);
       if (!normIsin.isEmpty() && masterRes.isValid()) {
         String sig = signature(masterRes.master());
         String prev = masterSignaturesByIsin.putIfAbsent(normIsin, sig);
@@ -783,11 +823,22 @@ public final class FlexibleImportService {
           conflictingIsins.add(normIsin);
         }
       }
+    }
+
+    // Pass 2: assemble eligible vs ineligible preserving exact input order and 1:1 row accounting.
+    for (int i = 0; i < data.records().size(); i++) {
+      ExtractedRecord rec = data.records().get(i);
+      MasterValidationResult masterRes = masterResults.get(i);
+      String normIsin = rowIsins.get(i);
+      RawObservationFields rawObs = toRawObservationFields(rec.values(), mapping, quoteChoice);
+      String obsIsin = IsinValidator.normalize(rawObs.isin());
+      String effectiveIsin = !normIsin.isEmpty() ? normIsin : obsIsin;
 
       if (!normIsin.isEmpty() && conflictingIsins.contains(normIsin)) {
         ineligible.add(
             new CanonicalBond(
                 rec.row(),
+                effectiveIsin,
                 null,
                 null,
                 fallbackValDate,
@@ -803,7 +854,6 @@ public final class FlexibleImportService {
         continue;
       }
 
-      RawObservationFields rawObs = toRawObservationFields(rec.values(), mapping, quoteChoice);
       ObservationValidationResult obsRes = importValidator.validateObservation(rec.row(), rawObs);
       CanonicalBond bond =
           importValidator
@@ -815,7 +865,7 @@ public final class FlexibleImportService {
                   overrideValDate,
                   explicitLag,
                   calendar)
-              .withIsin(!normIsin.isEmpty() ? normIsin : IsinValidator.normalize(rawObs.isin()));
+              .withIsin(effectiveIsin);
       if (bond.eligible()) {
         eligible.add(bond);
       } else {
@@ -832,6 +882,28 @@ public final class FlexibleImportService {
         ineligible,
         List.of(),
         List.of());
+  }
+
+  private static List<CanonicalBond> forceIneligibleWithSchemaError(
+      ImportResult rowEvaluated, List<ValidationError> schemaErrors) {
+    List<CanonicalBond> allIneligible = new ArrayList<>();
+    allIneligible.addAll(rowEvaluated.ineligible());
+    for (CanonicalBond cb : rowEvaluated.eligible()) {
+      allIneligible.add(
+          new CanonicalBond(
+              cb.row(),
+              cb.isin(),
+              cb.master(),
+              cb.observation(),
+              cb.valuationDate(),
+              cb.settlementLag(),
+              false,
+              cb.missingFields(),
+              schemaErrors));
+    }
+    allIneligible.sort(
+        java.util.Comparator.comparingInt(cb -> cb.row() == null ? Integer.MAX_VALUE : cb.row()));
+    return allIneligible;
   }
 
   private ImportResult normalizeAndJoinTwoSources(
@@ -857,34 +929,13 @@ public final class FlexibleImportService {
       String normIsin = IsinValidator.normalize(rawMaster.isin());
 
       if (normIsin.isEmpty()) {
-        ineligible.add(
-            new CanonicalBond(
-                rec.row(),
-                normIsin,
-                null,
-                null,
-                fallbackValDate,
-                explicitLag,
-                false,
-                masterRes.missingFields(),
-                masterRes.errors()));
         continue;
       }
 
       if (!masterRes.isValid()) {
-        // Keep invalid master indexed only if no valid one exists so observations see the reason.
+        // Store invalid master reason so matching observations report it once without double
+        // counting.
         masterIndex.putIfAbsent(normIsin, new IndexedMaster(masterRes, null, false));
-        ineligible.add(
-            new CanonicalBond(
-                rec.row(),
-                normIsin,
-                null,
-                null,
-                fallbackValDate,
-                explicitLag,
-                false,
-                masterRes.missingFields(),
-                masterRes.errors()));
         continue;
       }
 
@@ -1288,21 +1339,21 @@ public final class FlexibleImportService {
   }
 
   private static String percentToDecimalString(String raw) {
-    if (raw == null) {
-      return "";
+    if (ValueParser.isMissingToken(raw)) {
+      return raw == null ? "" : raw.trim();
     }
-    String trimmed = raw.trim();
-    if (trimmed.isEmpty() || "-".equals(trimmed)) {
-      return trimmed;
-    }
-    try {
-      return new BigDecimal(trimmed)
-          .divide(BigDecimal.valueOf(100))
-          .stripTrailingZeros()
-          .toPlainString();
-    } catch (NumberFormatException ex) {
+    ValueParser.ParsedNumber parsed = ValueParser.parseNumber(raw, true);
+    if (parsed == null) {
       return raw;
     }
+    if (parsed.hasPercentSuffix()) {
+      return parsed.decimalValue().stripTrailingZeros().toPlainString();
+    }
+    return parsed
+        .decimalValue()
+        .divide(BigDecimal.valueOf(100))
+        .stripTrailingZeros()
+        .toPlainString();
   }
 
   private RawObservationFields toRawObservationFields(
@@ -1399,10 +1450,18 @@ public final class FlexibleImportService {
   private ExtractedDataset extractCsvDataset(String content) throws IOException {
     List<String> headers = List.of();
     List<ExtractedRecord> records = new ArrayList<>();
-    try (CSVParser parser = CSV_FORMAT.parse(new StringReader(content))) {
+    try (PreparedCsv prepared = CsvSupport.openString(content);
+        CSVParser parser = prepared.format().parse(prepared.reader())) {
       headers = List.copyOf(parser.getHeaderNames());
+      Optional<String> headerErr = CsvSupport.validateHeaders(headers);
+      if (headerErr.isPresent()) {
+        throw new IllegalArgumentException(headerErr.get());
+      }
       int rowNum = 1;
       for (CSVRecord rec : parser) {
+        if (CsvSupport.isEffectivelyBlankRecord(rec)) {
+          continue;
+        }
         Map<String, String> rowMap = new LinkedHashMap<>();
         for (int i = 0; i < headers.size() && i < rec.size(); i++) {
           String val = rec.get(i);

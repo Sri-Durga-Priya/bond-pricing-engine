@@ -14,11 +14,7 @@ import com.yubi.bondengine.domain.model.StubType;
 import com.yubi.bondengine.domain.model.ValidationError;
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
-import java.time.format.ResolverStyle;
-import java.time.temporal.ChronoField;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -26,33 +22,10 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 
-/**
- * Pure domain normalizer and pre-flight validator for the flexible import layer.
- *
- * <p>Collects all field-level errors and missing fields per row, validates ISO 6166 ISIN shape and
- * Luhn checksum via {@link IsinValidator}, supports ISO + {@code dd-MMM-yyyy} + {@code dd-MMM-yy}
- * dates, refuses to fabricate {@code issueDate}, {@code frequency}, or {@code dayCount} (treating
- * {@code listingDate} strictly as non-equivalent to {@code issueDate}), requires explicit {@code
- * settlementLag}, and wraps {@link BondValidator} without altering existing batch paths.
- */
+/** Normalizes and validates raw flexible-import rows without fabricating missing contract terms. */
 public final class ImportValidator {
 
   private static final BigDecimal ONE_HUNDRED = BigDecimal.valueOf(100);
-
-  private static final DateTimeFormatter DD_MMM_YYYY =
-      new DateTimeFormatterBuilder()
-          .parseCaseInsensitive()
-          .appendPattern("d-MMM-uuuu")
-          .toFormatter(Locale.ENGLISH)
-          .withResolverStyle(ResolverStyle.STRICT);
-
-  private static final DateTimeFormatter DD_MMM_YY =
-      new DateTimeFormatterBuilder()
-          .parseCaseInsensitive()
-          .appendPattern("d-MMM-")
-          .appendValueReduced(ChronoField.YEAR, 2, 2, 2000)
-          .toFormatter(Locale.ENGLISH)
-          .withResolverStyle(ResolverStyle.STRICT);
 
   /** Raw unnormalized contract-term fields extracted from CSV/JSON before validation. */
   public record RawMasterFields(
@@ -110,27 +83,11 @@ public final class ImportValidator {
   }
 
   /**
-   * Parses ISO-8601 ({@code yyyy-MM-dd}), {@code d-MMM-uuuu} ({@code 04-Dec-2026}), or {@code
-   * d-MMM-yy} ({@code 04-Dec-26}) dates strictly.
+   * Parses ISO-8601 ({@code yyyy-MM-dd}), {@code d-MMM-uuuu}, {@code d-MMM-yy}, {@code dd/MM/yyyy},
+   * or {@code dd-MM-yyyy} dates strictly without guessing ambiguous {@code dd/MM} vs {@code MM/dd}.
    */
   public static LocalDate parseImportDate(String raw) {
-    if (raw == null) {
-      throw new DateTimeParseException("null date", "", 0);
-    }
-    String trimmed = raw.trim();
-    if (trimmed.isEmpty() || "-".equals(trimmed)) {
-      throw new DateTimeParseException("blank date", trimmed, 0);
-    }
-    try {
-      return LocalDate.parse(trimmed);
-    } catch (DateTimeParseException ignored) {
-      // Try 4-digit month-name format before 2-digit year format.
-    }
-    try {
-      return LocalDate.parse(trimmed, DD_MMM_YYYY);
-    } catch (DateTimeParseException ignored) {
-      return LocalDate.parse(trimmed, DD_MMM_YY);
-    }
+    return ValueParser.parseDate(raw, true);
   }
 
   /**
@@ -177,7 +134,7 @@ public final class ImportValidator {
                 row,
                 "issueDate",
                 ErrorCode.BAD_DATE,
-                "invalid issueDate: " + raw.issueDate().trim()));
+                "invalid issueDate (" + ex.getMessage() + ")"));
       }
     }
 
@@ -196,7 +153,7 @@ public final class ImportValidator {
                 row,
                 "maturityDate",
                 ErrorCode.BAD_DATE,
-                "invalid maturityDate: " + raw.maturityDate().trim()));
+                "invalid maturityDate (" + ex.getMessage() + ")"));
       }
     }
 
@@ -215,11 +172,14 @@ public final class ImportValidator {
       errors.add(
           new ValidationError(row, "faceValue", ErrorCode.MISSING_FIELD, "missing faceValue"));
     } else {
-      faceValue = parseFiniteDouble(raw.faceValue());
+      faceValue = parseFiniteDouble(raw.faceValue(), false);
       if (faceValue == null) {
         errors.add(
             new ValidationError(
-                row, "faceValue", ErrorCode.BAD_NUMBER, "invalid faceValue: " + raw.faceValue()));
+                row,
+                "faceValue",
+                ErrorCode.BAD_NUMBER,
+                "invalid faceValue: " + ValueParser.snippet(raw.faceValue())));
       } else if (faceValue <= 0.0) {
         errors.add(
             new ValidationError(
@@ -250,14 +210,14 @@ public final class ImportValidator {
       errors.add(
           new ValidationError(row, "couponRate", ErrorCode.MISSING_FIELD, "missing couponRate"));
     } else {
-      couponRate = parseFiniteDouble(raw.couponRate());
+      couponRate = parseFiniteDouble(raw.couponRate(), true);
       if (couponRate == null) {
         errors.add(
             new ValidationError(
                 row,
                 "couponRate",
                 ErrorCode.BAD_NUMBER,
-                "invalid couponRate: " + raw.couponRate()));
+                "invalid couponRate: " + ValueParser.snippet(raw.couponRate())));
       } else if (couponRate < 0.0) {
         errors.add(
             new ValidationError(
@@ -425,14 +385,15 @@ public final class ImportValidator {
             new ValidationError(
                 row, "quoteValue", ErrorCode.MISSING_FIELD, "missing or '-' quoteValue"));
       } else {
-        convertedQuote = parseConvertedNumber(raw.quoteValue(), raw.percentUnit());
+        boolean allowPct = quoteType != QuoteType.CLEAN_PRICE && quoteType != QuoteType.DIRTY_PRICE;
+        convertedQuote = parseConvertedNumber(raw.quoteValue(), raw.percentUnit(), allowPct);
         if (convertedQuote == null) {
           errors.add(
               new ValidationError(
                   row,
                   "quoteValue",
                   ErrorCode.BAD_NUMBER,
-                  "invalid numeric quoteValue: " + raw.quoteValue()));
+                  "invalid numeric quoteValue: " + ValueParser.snippet(raw.quoteValue())));
         }
       }
     }
@@ -453,7 +414,7 @@ public final class ImportValidator {
 
     Double reportedWeightedPrice = null;
     if (!isBlankOrDash(raw.reportedWeightedPrice())) {
-      reportedWeightedPrice = parseFiniteDouble(raw.reportedWeightedPrice());
+      reportedWeightedPrice = parseFiniteDouble(raw.reportedWeightedPrice(), false);
       if (reportedWeightedPrice == null) {
         errors.add(
             new ValidationError(
@@ -616,24 +577,25 @@ public final class ImportValidator {
     };
   }
 
-  private static Double parseConvertedNumber(String raw, boolean percentUnit) {
-    try {
-      BigDecimal bd = new BigDecimal(raw.trim());
-      BigDecimal normalized = percentUnit ? bd.divide(ONE_HUNDRED) : bd;
-      double val = normalized.doubleValue();
-      return Double.isFinite(val) ? val : null;
-    } catch (NumberFormatException ex) {
+  private static Double parseConvertedNumber(
+      String raw, boolean columnPercentUnit, boolean allowPercentSuffix) {
+    ValueParser.ParsedNumber parsed = ValueParser.parseNumber(raw, allowPercentSuffix);
+    if (parsed == null) {
       return null;
     }
+    if (parsed.hasPercentSuffix()) {
+      return parsed.value();
+    }
+    if (!columnPercentUnit) {
+      return parsed.value();
+    }
+    double val = parsed.decimalValue().divide(ONE_HUNDRED).doubleValue();
+    return Double.isFinite(val) ? val : null;
   }
 
-  private static Double parseFiniteDouble(String raw) {
-    try {
-      double val = Double.parseDouble(raw.trim());
-      return Double.isFinite(val) ? val : null;
-    } catch (NumberFormatException ex) {
-      return null;
-    }
+  private static Double parseFiniteDouble(String raw, boolean allowPercentSuffix) {
+    ValueParser.ParsedNumber parsed = ValueParser.parseNumber(raw, allowPercentSuffix);
+    return parsed == null ? null : parsed.value();
   }
 
   private static <E extends Enum<E>> E parseEnum(Class<E> type, String raw) {
@@ -648,10 +610,6 @@ public final class ImportValidator {
   }
 
   private static boolean isBlankOrDash(String s) {
-    if (s == null) {
-      return true;
-    }
-    String trimmed = s.trim();
-    return trimmed.isEmpty() || "-".equals(trimmed);
+    return ValueParser.isMissingToken(s);
   }
 }
