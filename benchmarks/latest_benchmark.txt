@@ -1,0 +1,13 @@
+=== Bond Pricing Engine 1M Benchmark ===
+Machine Specs : OS=Windows 11 (amd64), CPUs=12, RAM=16052 MB, CPU=Intel64 Family 6 Model 154 Stepping 3, GenuineIntel, Java=21.0.2
+Total Rows    : 1000000 (ok=920975, err=79025), Threads=12, ChunkSize=100000
+Total Time    : 5.278 s
+Throughput    : 189476 bonds/sec
+Chunk Latency : p50=250.39 ms, p99=753.27 ms (10 chunks)
+Stage Breakdown:
+  Read+Parse  : 1.704 s (32.3%)
+  Price+Solve : 2.645 s (50.1%)
+  Format+Write: 0.587 s (11.1%)
+  SHA-256     : 0.224 s (4.3%)
+Peak Heap Used: 1874.2 MB (Live After GC: 6.1 MB, Max Heap: 4014.0 MB)
+Output SHA-256: a2161506df9975bb179bb592ce8baeaa3d0c07de32140b977699d453dcdfe4a8

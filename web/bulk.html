@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bulk Batch Pricer — Yubi Bond Engine</title>
+  <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/index.html">Yubi Bond Pricing Engine</a>
+    <nav class="nav-links" aria-label="Main navigation">
+      <a href="/index.html">Single Pricer</a>
+      <a href="/bulk.html" aria-current="page">Bulk Batch</a>
+      <a href="/curves.html">Curves &amp; Spreads</a>
+      <a href="/orderbook.html">Order Book Elasticity</a>
+      <a href="/proof.html">Proof &amp; Benchmarks</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="card">
+      <h1>Bulk CSV Batch Pricer (Deterministic Input Order)</h1>
+      <form id="batch-form">
+        <div class="grid-form">
+          <div class="field">
+            <label for="batch-val-date">Valuation Date</label>
+            <input id="batch-val-date" type="date" value="2026-03-16" required>
+          </div>
+          <div class="field">
+            <label for="batch-lag">Settlement Lag (T+N)</label>
+            <input id="batch-lag" type="number" min="0" max="10" value="1" required>
+          </div>
+          <div class="field">
+            <label for="csv-file">Upload CSV File (optional)</label>
+            <input id="csv-file" type="file" accept=".csv,text/csv">
+          </div>
+        </div>
+        <div class="field" style="margin-top: 0.9rem;">
+          <label for="csv-text">CSV Content</label>
+          <textarea id="csv-text" rows="6" spellcheck="false" placeholder="Paste Bond Master CSV rows here or click Run Sample Batch"></textarea>
+        </div>
+        <div class="btn-row">
+          <button id="run-sample-btn" class="primary" type="button">Run Sample Batch (bond_master.csv)</button>
+          <button id="run-custom-btn" type="submit">Price Custom CSV</button>
+          <a id="download-csv" class="btn-link" href="#" download="batch_results.csv" hidden style="padding:0.6rem 1rem;border:1px solid #cbd5e1;border-radius:6px;text-decoration:none;">Download Results CSV</a>
+        </div>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>Two-File Join: Bond Master + NSE Trade Report / Market Quotes</h2>
+      <form id="join-form">
+        <div class="grid-form">
+          <div class="field">
+            <label for="join-val-date">Fallback / Override Valuation Date</label>
+            <input id="join-val-date" type="date" value="2026-12-04">
+          </div>
+          <div class="field">
+            <label for="join-lag">Settlement Lag (T+N)</label>
+            <input id="join-lag" type="number" min="0" max="10" value="1" required>
+          </div>
+          <div class="field">
+            <label for="quote-choice">Trade Report Quote Field</label>
+            <select id="quote-choice">
+              <option value="WEIGHTED_AVERAGE_YIELD" selected>Weighted Average Yield (YTM) (%)</option>
+              <option value="LAST_TRADE_YIELD">Last Trade Yield (YTM) (%)</option>
+              <option value="WEIGHTED_AVERAGE_PRICE">Weighted Average Price (Rs. per Rs.100 face)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="override-trade-date">
+              <input id="override-trade-date" type="checkbox" style="width:auto;min-height:auto;margin-right:0.4rem;">
+              Override per-row Trade Date with Valuation Date
+            </label>
+          </div>
+          <div class="field">
+            <label for="master-file">Upload Bond Master CSV</label>
+            <input id="master-file" type="file" accept=".csv,text/csv">
+          </div>
+          <div class="field">
+            <label for="trade-file">Upload NSE Trade Report / Quotes CSV</label>
+            <input id="trade-file" type="file" accept=".csv,text/csv">
+          </div>
+        </div>
+        <div class="grid-form" style="margin-top: 0.9rem;">
+          <div class="field">
+            <label for="master-text">Bond Master CSV</label>
+            <textarea id="master-text" rows="5" spellcheck="false" placeholder="Paste Bond Master CSV here"></textarea>
+          </div>
+          <div class="field">
+            <label for="trade-text">Trade Report / Market Quotes CSV</label>
+            <textarea id="trade-text" rows="5" spellcheck="false" placeholder="Paste NSE Trade Report (e.g. cbm_trd*.csv) or Market Quotes CSV here"></textarea>
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="run-join-btn" class="primary" type="submit">Join &amp; Price Trade Report</button>
+          <a id="download-join-csv" class="btn-link" href="#" download="joined_results.csv" hidden style="padding:0.6rem 1rem;border:1px solid #cbd5e1;border-radius:6px;text-decoration:none;">Download Joined CSV</a>
+        </div>
+      </form>
+    </section>
+
+    <div id="batch-status" class="banner" role="status" aria-live="polite" hidden></div>
+
+    <section class="card" id="batch-summary-card" hidden>
+      <h2>Run Manifest, Date Policy &amp; Reconciliation Summary</h2>
+      <div class="metrics-grid" id="batch-metrics"></div>
+      <p class="mono" id="batch-hashes" style="margin-top: 0.75rem;"></p>
+      <p class="mono" id="batch-join-notes" style="margin-top: 0.4rem;"></p>
+    </section>
+
+    <section class="card" id="batch-results-card" hidden>
+      <h2>Priced Rows (per Rs.100 face; YTM in %)</h2>
+      <div class="table-wrap">
+        <table>
+          <thead id="batch-thead"></thead>
+          <tbody id="batch-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="/vendor/chart.umd.min.js"></script>
+  <script src="/js/app.js"></script>
+  <script src="/js/bulk.js"></script>
+</body>
+</html>

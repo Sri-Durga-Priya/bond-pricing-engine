@@ -1,0 +1,33 @@
+{
+  "valuationDate": "2026-03-16",
+  "books": [
+    {
+      "isin": "INE001A01036",
+      "midCleanPrice": 99.35,
+      "bids": [
+        { "price": 99.30, "quantity": 500 },
+        { "price": 99.10, "quantity": 800 },
+        { "price": 98.85, "quantity": 1200 },
+        { "price": 98.50, "quantity": 2000 }
+      ],
+      "asks": [
+        { "price": 99.40, "quantity": 450 },
+        { "price": 99.65, "quantity": 900 },
+        { "price": 99.95, "quantity": 1500 }
+      ]
+    },
+    {
+      "isin": "INE002B07011",
+      "midCleanPrice": 99.25,
+      "bids": [
+        { "price": 99.20, "quantity": 300 },
+        { "price": 98.90, "quantity": 600 },
+        { "price": 98.60, "quantity": 950 }
+      ],
+      "asks": [
+        { "price": 99.30, "quantity": 350 },
+        { "price": 99.60, "quantity": 700 }
+      ]
+    }
+  ]
+}

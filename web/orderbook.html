@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Order Book Elasticity — Yubi Bond Engine</title>
+  <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/index.html">Yubi Bond Pricing Engine</a>
+    <nav class="nav-links" aria-label="Main navigation">
+      <a href="/index.html">Single Pricer</a>
+      <a href="/bulk.html">Bulk Batch</a>
+      <a href="/curves.html">Curves &amp; Spreads</a>
+      <a href="/orderbook.html" aria-current="page">Order Book Elasticity</a>
+      <a href="/proof.html">Proof &amp; Benchmarks</a>
+    </nav>
+  </header>
+
+  <main>
+    <div id="assumption-banner" class="banner warn">
+      ASSUMPTION_BASED: Estimated from static visible bid depth cumulative demand; assumes log-linear demand and excludes hidden/RFQ liquidity.
+    </div>
+
+    <section class="card">
+      <h1>Order-Book Price Elasticity of Demand</h1>
+      <div class="btn-row">
+        <button type="button" data-sample="0">Sample Book #1 (INE001A01036)</button>
+        <button type="button" data-sample="1">Sample Book #2 (INE002B07011)</button>
+        <button type="button" data-edge="empty">Empty Book</button>
+        <button type="button" data-edge="single">Single Level</button>
+        <button type="button" data-edge="zero">Zero Quantity</button>
+        <button type="button" data-edge="crossed">Crossed Book</button>
+      </div>
+      <form id="ob-form" style="margin-top: 1rem;">
+        <div class="field">
+          <label for="ob-json">Order Book JSON</label>
+          <textarea id="ob-json" rows="8" spellcheck="false"></textarea>
+        </div>
+        <div class="btn-row">
+          <button class="primary" type="submit">Analyze Elasticity</button>
+        </div>
+      </form>
+    </section>
+
+    <div id="ob-status" class="banner" role="status" aria-live="polite" hidden></div>
+
+    <section class="card" id="ob-results-card" hidden>
+      <h2>Elasticity Summary</h2>
+      <div class="metrics-grid" id="ob-metrics"></div>
+      <div class="chart-box" style="margin-top: 1rem;">
+        <canvas id="ob-chart"></canvas>
+      </div>
+      <div class="table-wrap" style="margin-top: 1rem;">
+        <table>
+          <thead>
+            <tr>
+              <th>P1</th>
+              <th>Cumulative Q1</th>
+              <th>P2</th>
+              <th>Cumulative Q2</th>
+              <th>Arc Elasticity E</th>
+            </tr>
+          </thead>
+          <tbody id="ob-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="/vendor/chart.umd.min.js"></script>
+  <script src="/js/app.js"></script>
+  <script src="/js/orderbook.js"></script>
+</body>
+</html>

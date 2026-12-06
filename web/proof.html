@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Reproducibility Proof &amp; Benchmarks — Yubi Bond Engine</title>
+  <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/index.html">Yubi Bond Pricing Engine</a>
+    <nav class="nav-links" aria-label="Main navigation">
+      <a href="/index.html">Single Pricer</a>
+      <a href="/bulk.html">Bulk Batch</a>
+      <a href="/curves.html">Curves &amp; Spreads</a>
+      <a href="/orderbook.html">Order Book Elasticity</a>
+      <a href="/proof.html" aria-current="page">Proof &amp; Benchmarks</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="card">
+      <h1>Reproducibility, Determinism &amp; Benchmark Proof</h1>
+      <div id="proof-status" class="banner" role="status" aria-live="polite" hidden></div>
+      <div class="metrics-grid" id="proof-metrics"></div>
+    </section>
+
+    <section class="card">
+      <h2>Live Sample Run Manifest (`bond_master.csv`)</h2>
+      <pre id="proof-manifest">Loading...</pre>
+    </section>
+
+    <section class="card">
+      <h2>1,000,000-Bond Benchmark Report (`benchmarks/latest_benchmark.txt`)</h2>
+      <pre id="proof-bench">Loading...</pre>
+    </section>
+
+    <section class="card">
+      <h2>Pinned Stack Versions</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Component</th><th>Pinned Version</th></tr></thead>
+          <tbody id="proof-versions"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="/vendor/chart.umd.min.js"></script>
+  <script src="/js/app.js"></script>
+  <script src="/js/proof.js"></script>
+</body>
+</html>

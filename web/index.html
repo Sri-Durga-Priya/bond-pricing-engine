@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bond Pricer — Yubi Bond Engine</title>
+  <link rel="stylesheet" href="/css/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/index.html">Yubi Bond Pricing Engine</a>
+    <nav class="nav-links" aria-label="Main navigation">
+      <a href="/index.html" aria-current="page">Single Pricer</a>
+      <a href="/bulk.html">Bulk Batch</a>
+      <a href="/curves.html">Curves &amp; Spreads</a>
+      <a href="/orderbook.html">Order Book Elasticity</a>
+      <a href="/proof.html">Proof &amp; Benchmarks</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="card">
+      <h1>Single Bond Pricer (Per 100 Face)</h1>
+      <div class="btn-row" aria-label="Sample presets">
+        <button type="button" data-preset="sample3y">3Y Sample Check (94.924)</button>
+        <button type="button" data-preset="inrNcd">INR 8.25% NCD</button>
+        <button type="button" data-preset="zeroCoupon">Zero-Coupon Bond</button>
+        <button type="button" data-preset="leap29">Leap 29 Feb (ACT/ACT)</button>
+        <button type="button" data-preset="curvePriced">Curve + AAA Spread</button>
+      </div>
+
+      <form id="price-form" style="margin-top: 1rem;">
+        <div class="grid-form">
+          <div class="field">
+            <label for="isin">ISIN</label>
+            <input id="isin" name="isin" type="text" required value="INE001A01036" spellcheck="false">
+          </div>
+          <div class="field">
+            <label for="issueDate">Issue Date</label>
+            <input id="issueDate" name="issueDate" type="date" required value="2024-01-15">
+          </div>
+          <div class="field">
+            <label for="maturityDate">Maturity Date</label>
+            <input id="maturityDate" name="maturityDate" type="date" required value="2027-01-15">
+          </div>
+          <div class="field">
+            <label for="faceValue">Face Value</label>
+            <input id="faceValue" name="faceValue" type="number" step="any" required value="1000">
+          </div>
+          <div class="field">
+            <label for="couponType">Coupon Type</label>
+            <select id="couponType" name="couponType">
+              <option value="FIXED">FIXED</option>
+              <option value="ZERO_COUPON">ZERO_COUPON</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="couponRate">Coupon Rate (decimal)</label>
+            <input id="couponRate" name="couponRate" type="number" step="any" required value="0.08">
+          </div>
+          <div class="field">
+            <label for="frequency">Frequency</label>
+            <select id="frequency" name="frequency">
+              <option value="1">1 (Annual)</option>
+              <option value="2" selected>2 (Semi-Annual)</option>
+              <option value="4">4 (Quarterly)</option>
+              <option value="12">12 (Monthly)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="dayCount">Day Count</label>
+            <select id="dayCount" name="dayCount">
+              <option value="ACT/365">ACT/365 Fixed</option>
+              <option value="ACT/360">ACT/360</option>
+              <option value="30/360" selected>30/360 US</option>
+              <option value="30E/360">30E/360</option>
+              <option value="ACT/ACT ISDA">ACT/ACT ISDA</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="rollConvention">Roll Convention</label>
+            <select id="rollConvention" name="rollConvention">
+              <option value="UNADJUSTED" selected>UNADJUSTED</option>
+              <option value="MODIFIED_FOLLOWING">MODIFIED_FOLLOWING</option>
+              <option value="FOLLOWING">FOLLOWING</option>
+              <option value="PRECEDING">PRECEDING</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="stubType">Stub Type</label>
+            <select id="stubType" name="stubType">
+              <option value="NONE" selected>NONE</option>
+              <option value="SHORT_FRONT">SHORT_FRONT</option>
+              <option value="LONG_FRONT">LONG_FRONT</option>
+              <option value="SHORT_BACK">SHORT_BACK</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="valuationDate">Valuation Date</label>
+            <input id="valuationDate" name="valuationDate" type="date" required value="2024-01-15">
+          </div>
+          <div class="field">
+            <label for="settlementLag">Settlement Lag (T+N)</label>
+            <input id="settlementLag" name="settlementLag" type="number" min="0" max="10" required value="0">
+          </div>
+          <div class="field">
+            <label for="quoteType">Quote Type</label>
+            <select id="quoteType" name="quoteType">
+              <option value="YIELD" selected>YIELD</option>
+              <option value="CLEAN_PRICE">CLEAN_PRICE</option>
+              <option value="DIRTY_PRICE">DIRTY_PRICE</option>
+              <option value="CURVE">CURVE</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="quoteValue">Quote Value</label>
+            <input id="quoteValue" name="quoteValue" type="number" step="any" value="0.10">
+          </div>
+          <div class="field">
+            <label for="discountCurveId">Discount Curve ID (for CURVE)</label>
+            <input id="discountCurveId" name="discountCurveId" type="text" value="" placeholder="INR_GSEC">
+          </div>
+          <div class="field">
+            <label for="spreadCurveId">Spread Curve ID (optional)</label>
+            <input id="spreadCurveId" name="spreadCurveId" type="text" value="" placeholder="SPREAD_AAA">
+          </div>
+        </div>
+        <div class="btn-row">
+          <button id="price-btn" class="primary" type="submit">Price Bond</button>
+        </div>
+      </form>
+    </section>
+
+    <div id="price-status" class="banner" role="status" aria-live="polite" hidden></div>
+
+    <section class="card" id="result-card" hidden>
+      <h2>Valuation &amp; Risk Summary (per Rs.100 face)</h2>
+      <div class="metrics-grid" id="metrics-grid"></div>
+    </section>
+
+    <section class="card" id="schedule-card" hidden>
+      <h2>Projected Cash-Flow Schedule</h2>
+      <div class="chart-box" style="margin-bottom: 1rem;">
+        <canvas id="cf-chart"></canvas>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>Accrual Start</th>
+              <th>Accrual End</th>
+              <th>Payment Date</th>
+              <th>Amount (per Rs.100 face)</th>
+              <th>Stub</th>
+            </tr>
+          </thead>
+          <tbody id="cf-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="/vendor/chart.umd.min.js"></script>
+  <script src="/js/app.js"></script>
+  <script src="/js/pricer.js"></script>
+</body>
+</html>
